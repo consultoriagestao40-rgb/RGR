@@ -1,55 +1,40 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
-import { 
-  Calendar as CalendarIcon, 
-  ChevronLeft, 
-  ChevronRight, 
-  Clock, 
-  Building2, 
-  Landmark, 
-  Filter, 
-  CheckCircle2, 
-  CalendarDays, 
-  Star, 
-  FileText, 
-  ArrowRight, 
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  Calendar as CalendarIcon,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Building2,
+  Landmark,
+  CheckCircle2,
+  FileText,
+  ArrowRight,
   ExternalLink,
-  Layers,
   Sparkles,
-  Users,
-  Eye,
   X,
-  Briefcase,
   Coffee,
   Search,
   Check,
-  Zap,
-  ChevronDown,
-  ChevronUp,
-  Maximize2,
-  Activity,
-  TrendingUp,
-  BarChart3,
-  CalendarCheck,
-  ListTodo,
-  ShieldCheck
+  RefreshCw,
+  ListTodo
 } from 'lucide-react';
-import { 
-  OperationalRole, 
-  RoutineBlock, 
-  DailyRitual, 
-  RoutineExecution,
-  Frequency,
+import {
+  OperationalRole,
+  RoutineBlock,
+  DailyRitual,
   SystemUser
 } from '@/lib/types';
-import { 
-  isRitualScheduledForDate, 
-  isBlockScheduledForDate, 
-  formatDateBR, 
-  parseLocalDate, 
-  isWeekend, 
+import {
+  SYSTEM_START_DATE,
+  isRitualScheduledForDate,
+  isBlockScheduledForDate,
+  formatDateBR,
+  parseLocalDate,
+  isWeekend,
   formatRitualFrequency,
+  formatBlockFrequency,
   getNextBusinessDay
 } from '@/lib/frequency';
 import { useEscKey } from '@/lib/use-esc-key';
@@ -67,6 +52,66 @@ interface CalendarTabProps {
   onUpdateUser?: (updated: SystemUser) => void;
 }
 
+interface ExternalGoogleActivity {
+  id: string;
+  summary: string;
+  description?: string;
+  location?: string;
+  htmlLink?: string;
+  startTime: string;
+  endTime: string;
+}
+
+type AgendaItemEntry =
+  | {
+      kind: 'ritual';
+      id: string;
+      sortTime: string;
+      timeLabel: string;
+      title: string;
+      subtitle: string;
+      code: string;
+      roleId: string;
+      roleTitle: string;
+      roleCode: string;
+      isCouncil: boolean;
+      ritual: DailyRitual;
+    }
+  | {
+      kind: 'block';
+      id: string;
+      sortTime: string;
+      timeLabel: string;
+      title: string;
+      subtitle: string;
+      code: string;
+      roleId: string;
+      roleTitle: string;
+      roleCode: string;
+      block: RoutineBlock;
+    }
+  | {
+      kind: 'google';
+      id: string;
+      sortTime: string;
+      timeLabel: string;
+      title: string;
+      subtitle: string;
+      code: string;
+      googleEvent: ExternalGoogleActivity;
+    };
+
+function addMinutesToTime(timeStr: string, minutesToAdd: number): string {
+  const [hStr, mStr] = (timeStr || '08:00').split(':');
+  const h = parseInt(hStr, 10);
+  const m = parseInt(mStr, 10);
+  if (isNaN(h) || isNaN(m)) return timeStr;
+  const total = h * 60 + m + (minutesToAdd || 30);
+  const endH = String(Math.floor((total % 1440) / 60)).padStart(2, '0');
+  const endM = String(total % 60).padStart(2, '0');
+  return `${endH}:${endM}`;
+}
+
 export const CalendarTab: React.FC<CalendarTabProps> = ({
   roles,
   blocks,
@@ -79,9 +124,111 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   currentUser,
   onUpdateUser
 }) => {
-  // Estado de sincronização com o Google Calendar
+  // Visões: 1ª 'day' (Agenda - padrão), 2ª 'week' (Semanal), 3ª 'month' (Mensal)
+  const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>('day');
+
+  // Data ativa sincronizada com o navegador global do sistema
+  const [inspectedDate, setInspectedDate] = useState<string>(selectedDate);
+
+  const [currentYear, setCurrentYear] = useState<number>(() => {
+    return Number(selectedDate.split('-')[0]) || 2026;
+  });
+  const [currentMonth, setCurrentMonth] = useState<number>(() => {
+    return Number(selectedDate.split('-')[1]) || 11;
+  });
+
+  // Mantém sincronia bidirecional quando a data é alterada pelo navegador do topo (Header)
+  useEffect(() => {
+    if (selectedDate && selectedDate !== inspectedDate) {
+      setInspectedDate(selectedDate);
+      const [y, m] = selectedDate.split('-').map(Number);
+      if (y && m) {
+        setCurrentYear(y);
+        setCurrentMonth(m);
+      }
+    }
+  }, [selectedDate]);
+
+  // Controle de permissões de cadeira por usuário
+  const isGlobalUser =
+    !currentUser ||
+    currentUser.roleType === 'admin' ||
+    Boolean(currentUser.allowedRoleIds && currentUser.allowedRoleIds.includes('*'));
+
+  const userAllowedRoles = useMemo(() => {
+    if (isGlobalUser) return roles;
+    const allowed = currentUser?.allowedRoleIds || [];
+    const filtered = roles.filter((r) => allowed.includes(r.id));
+    return filtered.length > 0 ? filtered : roles;
+  }, [roles, currentUser, isGlobalUser]);
+
+  const allowedRoleIdsSet = useMemo(
+    () => new Set(userAllowedRoles.map((r) => r.id)),
+    [userAllowedRoles]
+  );
+
+  const hasSingleAllowedRole = userAllowedRoles.length === 1;
+  const singleRoleId = hasSingleAllowedRole ? userAllowedRoles[0].id : null;
+
+  const [roleFilter, setRoleFilter] = useState<string>(() => {
+    if (singleRoleId) return singleRoleId;
+    return 'all';
+  });
+
+  useEffect(() => {
+    if (singleRoleId && roleFilter !== singleRoleId) {
+      setRoleFilter(singleRoleId);
+    } else if (roleFilter !== 'all' && !allowedRoleIdsSet.has(roleFilter)) {
+      setRoleFilter(singleRoleId || 'all');
+    }
+  }, [singleRoleId, allowedRoleIdsSet, roleFilter]);
+
+  // Visões Semanal e Mensal só ficam disponíveis quando há uma cadeira única selecionada
+  const isSingleChairSelected = roleFilter !== 'all';
+
+  useEffect(() => {
+    if (!isSingleChairSelected && viewMode !== 'day') {
+      setViewMode('day');
+    }
+  }, [isSingleChairSelected, viewMode]);
+
+  // Filtros rápidos
+  const [typeFilter, setTypeFilter] = useState<'all' | 'rituals' | 'blocks'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Modais de detalhes ao clicar em qualquer atividade
+  const [selectedRitualForModal, setSelectedRitualForModal] = useState<DailyRitual | null>(null);
+  const [selectedBlockForModal, setSelectedBlockForModal] = useState<RoutineBlock | null>(null);
+  const [selectedGoogleForModal, setSelectedGoogleForModal] = useState<ExternalGoogleActivity | null>(null);
+
+  useEscKey(Boolean(selectedRitualForModal), () => setSelectedRitualForModal(null));
+  useEscKey(Boolean(selectedBlockForModal), () => setSelectedBlockForModal(null));
+  useEscKey(Boolean(selectedGoogleForModal), () => setSelectedGoogleForModal(null));
+
+  const [checkedPautaItems, setCheckedPautaItems] = useState<{
+    [ritualId: string]: { [index: number]: boolean };
+  }>({});
+
+  const togglePautaItem = (ritualId: string, itemIdx: number) => {
+    setCheckedPautaItems((prev) => {
+      const current = prev[ritualId] || {};
+      return {
+        ...prev,
+        [ritualId]: {
+          ...current,
+          [itemIdx]: !current[itemIdx]
+        }
+      };
+    });
+  };
+
+  // Integração Google Agenda
   const [isSyncingGoogle, setIsSyncingGoogle] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [googleEvents, setGoogleEvents] = useState<ExternalGoogleActivity[]>([]);
 
   const handleConnectGoogle = () => {
     if (!currentUser) return;
@@ -90,7 +237,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   const handleDisconnectGoogle = async () => {
     if (!currentUser) return;
-    if (!confirm('Deseja realmente desconectar sua conta do Google Agenda deste usuário?')) return;
+    if (!confirm('Deseja desconectar sua conta do Google Agenda deste usuário?')) return;
 
     try {
       setIsSyncingGoogle(true);
@@ -102,7 +249,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       const data = await res.json();
       if (data.success && data.user) {
         onUpdateUser?.(data.user);
-        setSyncFeedback({ type: 'success', message: 'Google Agenda desconectada com sucesso.' });
+        setSyncFeedback({ type: 'success', message: 'Google Agenda desconectada.' });
       } else {
         setSyncFeedback({ type: 'error', message: data.error || 'Erro ao desconectar.' });
       }
@@ -134,7 +281,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         const stats = data.stats;
         setSyncFeedback({
           type: 'success',
-          message: `Sincronizado com ${data.email}! ${stats.totalEventsSynced} eventos atualizados no seu Google Agenda (${stats.scheduledRituals} ritos, ${stats.scheduledBlocks} rotinas).`
+          message: `Sincronizado com ${data.email} (${stats.totalEventsSynced} atividades atualizadas).`
         });
       } else {
         setSyncFeedback({
@@ -151,90 +298,46 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       setIsSyncingGoogle(false);
     }
   };
-  // View Modes: 'day' (Executive Agenda Dia a Dia - Default), 'week' (Grade Semanal), 'month' (Grade Mensal)
-  const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>('day');
-  
-  // Navigation state (year/month cursor)
-  const [currentYear, setCurrentYear] = useState<number>(() => {
-    return Number(selectedDate.split('-')[0]) || 2026;
-  });
-  const [currentMonth, setCurrentMonth] = useState<number>(() => {
-    return Number(selectedDate.split('-')[1]) || 10; // 1-12
-  });
 
-  // Inspected date for side inspector panel & day feed
-  const [inspectedDate, setInspectedDate] = useState<string>(selectedDate);
-
-  // External Google Calendar Events state
-  const [googleEvents, setGoogleEvents] = useState<any[]>([]);
-  const [isLoadingGoogle, setIsLoadingGoogle] = useState(false);
-
-  React.useEffect(() => {
+  // Busca eventos externos do Google Agenda
+  useEffect(() => {
     let isMounted = true;
-    setIsLoadingGoogle(true);
     const userIdParam = currentUser?.id ? `&userId=${currentUser.id}` : '';
     fetch(`/api/calendar/google-events?date=${inspectedDate || selectedDate}${userIdParam}`)
-      .then(res => res.json())
-      .then(data => {
+      .then((res) => res.json())
+      .then((data) => {
         if (isMounted && data.success && Array.isArray(data.events)) {
-          const externalOnly = data.events.filter((e: any) => !e.isRgrEvent);
+          const externalOnly = data.events
+            .filter((e: any) => !e.isRgrEvent)
+            .map((e: any, idx: number) => ({
+              id: e.id || String(idx),
+              summary: e.summary || 'Compromisso Externo',
+              description: e.description,
+              location: e.location,
+              htmlLink: e.htmlLink,
+              startTime: e.startTime || '09:00',
+              endTime: e.endTime || '10:00'
+            }));
           setGoogleEvents(externalOnly);
         } else if (isMounted) {
           setGoogleEvents([]);
         }
       })
-      .catch(err => {
-        console.error('Erro ao buscar eventos do Google Calendar no Calendário:', err);
+      .catch(() => {
         if (isMounted) setGoogleEvents([]);
-      })
-      .finally(() => {
-        if (isMounted) setIsLoadingGoogle(false);
       });
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+    };
   }, [currentUser?.id, currentUser?.googleConnectedEmail, inspectedDate, selectedDate]);
 
-  // Filtra as cadeiras permitidas para o usuário logado
-  const isGlobalUser = !currentUser || currentUser.roleType === 'admin' || (currentUser.allowedRoleIds && currentUser.allowedRoleIds.includes('*'));
-  const userAllowedRoles = useMemo(() => {
-    if (isGlobalUser) return roles;
-    const allowed = currentUser.allowedRoleIds || [];
-    const filtered = roles.filter(r => allowed.includes(r.id));
-    return filtered.length > 0 ? filtered : roles;
-  }, [roles, currentUser, isGlobalUser]);
-
-  // Se o usuário tiver acesso a apenas 1 cadeira, fixa o filtro nela; se tiver múltiplas e for global, pode ver "all"
-  const singleRestrictedRole = !isGlobalUser && userAllowedRoles.length === 1 ? userAllowedRoles[0].id : null;
-
-  // Filters & Search
-  const [roleFilter, setRoleFilter] = useState<string>(() => {
-    if (singleRestrictedRole) return singleRestrictedRole;
-    return 'all';
-  });
-
-  // Garante que roleFilter respeita as permissões caso o usuário mude
-  React.useEffect(() => {
-    if (singleRestrictedRole && roleFilter !== singleRestrictedRole) {
-      setRoleFilter(singleRestrictedRole);
-    } else if (!isGlobalUser && roleFilter !== 'all' && !userAllowedRoles.some(r => r.id === roleFilter)) {
-      setRoleFilter(userAllowedRoles[0]?.id || 'all');
-    }
-  }, [singleRestrictedRole, isGlobalUser, userAllowedRoles, roleFilter]);
-
-  // Se o usuário selecionar "all", força a visão para 'day' (Agenda), pois 'week' e 'month' exigem cadeira única
-  React.useEffect(() => {
-    if (roleFilter === 'all' && viewMode !== 'day') {
-      setViewMode('day');
-    }
-  }, [roleFilter, viewMode]);
-
-  // Auto-sincronização proativa com o Google Agenda quando o usuário possui conta conectada
-  React.useEffect(() => {
+  // Auto-sync silencioso quando conectado ao Google Agenda
+  useEffect(() => {
     if (!currentUser || !currentUser.googleConnectedEmail) return;
     const syncDate = inspectedDate || selectedDate;
     if (!syncDate) return;
 
-    // Dispara a sincronização em segundo plano para manter a agenda do Google sempre em dia
     fetch('/api/calendar/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -242,551 +345,587 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         userId: currentUser.id,
         date: syncDate
       })
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.stats) {
-          // Mantém sincronizado silenciosamente
-        }
-      })
-      .catch(err => {
-        console.error('Auto-sync Google Calendar silencioso:', err);
-      });
+    }).catch(() => {});
   }, [currentUser?.id, currentUser?.googleConnectedEmail, inspectedDate, selectedDate]);
-  const [typeFilter, setTypeFilter] = useState<'all' | 'rituals' | 'blocks'>('all');
-  const [frequencyFilter, setFrequencyFilter] = useState<'all' | 'daily' | 'weekly' | 'monthly'>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Interactive Detail Modals
-  const [selectedRitualForModal, setSelectedRitualForModal] = useState<DailyRitual | null>(null);
-  const [selectedBlockForModal, setSelectedBlockForModal] = useState<RoutineBlock | null>(null);
+  // Navegação de datas (mesmo padrão enxuto do Header)
+  const isAtMinDate = inspectedDate <= SYSTEM_START_DATE;
 
-  // Esc key listeners to close interactive modals
-  useEscKey(Boolean(selectedRitualForModal), () => setSelectedRitualForModal(null));
-  useEscKey(Boolean(selectedBlockForModal), () => setSelectedBlockForModal(null));
-
-  // Interactive checklist state for ritual pautas
-  const [checkedPautaItems, setCheckedPautaItems] = useState<{ [ritualId: string]: { [index: number]: boolean } }>({});
-
-  const togglePautaItem = (ritualId: string, itemIdx: number) => {
-    setCheckedPautaItems(prev => {
-      const currentRitualChecks = prev[ritualId] || {};
-      return {
-        ...prev,
-        [ritualId]: {
-          ...currentRitualChecks,
-          [itemIdx]: !currentRitualChecks[itemIdx]
-        }
-      };
-    });
+  const applyDate = (dateStr: string) => {
+    const safeDate = dateStr < SYSTEM_START_DATE ? SYSTEM_START_DATE : dateStr;
+    const [y, m] = safeDate.split('-').map(Number);
+    if (y && m) {
+      setCurrentYear(y);
+      setCurrentMonth(m);
+    }
+    setInspectedDate(safeDate);
+    onSelectDate(safeDate);
   };
 
-  // Color & Badge Tokens by Chair / Role
-  const getRoleColor = (roleId: string) => {
-    const role = roles.find(r => r.id === roleId);
-    const code = role?.code || '';
-    if (code.includes('FIN')) {
-      return {
-        bg: 'bg-blue-50/90 dark:bg-blue-950/40',
-        text: 'text-blue-700 dark:text-blue-300',
-        border: 'border-blue-200/90 dark:border-blue-800/80',
-        dot: 'bg-blue-500 shadow-blue-500/50',
-        accent: 'from-blue-600 to-indigo-600',
-        tag: 'bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200'
-      };
+  const handlePrev = () => {
+    if (viewMode === 'month') {
+      const prevM = currentMonth === 1 ? 12 : currentMonth - 1;
+      const prevY = currentMonth === 1 ? currentYear - 1 : currentYear;
+      const candidate = `${prevY}-${String(prevM).padStart(2, '0')}-01`;
+      if (candidate < SYSTEM_START_DATE.slice(0, 7) + '-01') return;
+      setCurrentYear(prevY);
+      setCurrentMonth(prevM);
+      applyDate(candidate < SYSTEM_START_DATE ? SYSTEM_START_DATE : candidate);
+      return;
     }
-    if (code.includes('DP') || code.includes('RH')) {
-      return {
-        bg: 'bg-amber-50/90 dark:bg-amber-950/40',
-        text: 'text-amber-800 dark:text-amber-300',
-        border: 'border-amber-200/90 dark:border-amber-800/80',
-        dot: 'bg-amber-500 shadow-amber-500/50',
-        accent: 'from-amber-600 to-orange-600',
-        tag: 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'
-      };
-    }
-    if (code.includes('OPS') || code.includes('COO')) {
-      return {
-        bg: 'bg-purple-50/90 dark:bg-purple-950/40',
-        text: 'text-purple-700 dark:text-purple-300',
-        border: 'border-purple-200/90 dark:border-purple-800/80',
-        dot: 'bg-purple-500 shadow-purple-500/50',
-        accent: 'from-purple-600 to-pink-600',
-        tag: 'bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200'
-      };
-    }
-    if (code.includes('OPE') || code.includes('DIR') || code.includes('HEAD')) {
-      return {
-        bg: 'bg-emerald-50/90 dark:bg-emerald-950/40',
-        text: 'text-emerald-700 dark:text-emerald-300',
-        border: 'border-emerald-200/90 dark:border-emerald-800/80',
-        dot: 'bg-emerald-500 shadow-emerald-500/50',
-        accent: 'from-emerald-600 to-teal-600',
-        tag: 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
-      };
-    }
-    return {
-      bg: 'bg-slate-50 dark:bg-slate-800/80',
-      text: 'text-slate-700 dark:text-slate-300',
-      border: 'border-slate-200/80 dark:border-slate-700/80',
-      dot: 'bg-slate-400',
-      accent: 'from-slate-600 to-slate-700',
-      tag: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-    };
+
+    const step = viewMode === 'week' ? 7 : 1;
+    if (isAtMinDate) return;
+    const d = parseLocalDate(inspectedDate);
+    d.setDate(d.getDate() - step);
+    const nextStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+    applyDate(nextStr);
   };
 
-  // Month navigation handlers
-  const handlePrevMonth = () => {
-    if (currentMonth === 1) {
-      setCurrentMonth(12);
-      setCurrentYear(prev => prev - 1);
-    } else {
-      setCurrentMonth(prev => prev - 1);
+  const handleNext = () => {
+    if (viewMode === 'month') {
+      const nextM = currentMonth === 12 ? 1 : currentMonth + 1;
+      const nextY = currentMonth === 12 ? currentYear + 1 : currentYear;
+      setCurrentYear(nextY);
+      setCurrentMonth(nextM);
+      applyDate(`${nextY}-${String(nextM).padStart(2, '0')}-01`);
+      return;
     }
-  };
 
-  const handleNextMonth = () => {
-    if (currentMonth === 12) {
-      setCurrentMonth(1);
-      setCurrentYear(prev => prev + 1);
-    } else {
-      setCurrentMonth(prev => prev + 1);
-    }
+    const step = viewMode === 'week' ? 7 : 1;
+    const d = parseLocalDate(inspectedDate);
+    d.setDate(d.getDate() + step);
+    const nextStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+    applyDate(nextStr);
   };
 
   const handleToday = () => {
-    const today = new Date().toISOString().split('T')[0];
-    const [y, m] = today.split('-').map(Number);
-    setCurrentYear(y);
-    setCurrentMonth(m);
-    setInspectedDate(today);
-    onSelectDate(today);
-  };
-
-  const handleQuickJump = (daysOffset: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + daysOffset);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    const dateStr = `${y}-${m}-${day}`;
-    setCurrentYear(y);
-    setCurrentMonth(d.getMonth() + 1);
-    setInspectedDate(dateStr);
-    onSelectDate(dateStr);
+    const todayStr = new Date().toISOString().split('T')[0];
+    applyDate(todayStr);
   };
 
   const monthNames = [
-    'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+    'Janeiro',
+    'Fevereiro',
+    'Março',
+    'Abril',
+    'Maio',
+    'Junho',
+    'Julho',
+    'Agosto',
+    'Setembro',
+    'Outubro',
+    'Novembro',
+    'Dezembro'
   ];
 
-  // Helper for full Brazilian Portuguese date display
   const getFullDateDisplay = (dateStr: string): string => {
     try {
       const d = parseLocalDate(dateStr);
-      const dayOfWeek = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'][d.getDay()];
-      const months = [
-        'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-        'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
-      ];
-      return `${dayOfWeek}, ${d.getDate()} de ${months[d.getMonth()]} de ${d.getFullYear()}`;
+      const dayOfWeek = [
+        'Domingo',
+        'Segunda-feira',
+        'Terça-feira',
+        'Quarta-feira',
+        'Quinta-feira',
+        'Sexta-feira',
+        'Sábado'
+      ][d.getDay()];
+      return `${dayOfWeek}, ${d.getDate()} de ${monthNames[d.getMonth()]} de ${d.getFullYear()}`;
     } catch {
       return formatDateBR(dateStr);
     }
   };
 
-  // Helper to match search query
-  const matchesSearch = (title: string, code?: string) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return title.toLowerCase().includes(q) || (code && code.toLowerCase().includes(q));
+  const roleMap = useMemo(() => {
+    const map = new Map<string, OperationalRole>();
+    roles.forEach((r) => map.set(r.id, r));
+    return map;
+  }, [roles]);
+
+  const getRoleAccent = (roleId: string) => {
+    const code = roleMap.get(roleId)?.code || '';
+    if (code.includes('FIN')) {
+      return {
+        dot: 'bg-blue-500',
+        bar: 'bg-blue-500',
+        badge: 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+      };
+    }
+    if (code.includes('DP') || code.includes('RH')) {
+      return {
+        dot: 'bg-amber-500',
+        bar: 'bg-amber-500',
+        badge: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+      };
+    }
+    if (code.includes('OPS') || code.includes('COO')) {
+      return {
+        dot: 'bg-purple-500',
+        bar: 'bg-purple-500',
+        badge: 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800'
+      };
+    }
+    return {
+      dot: 'bg-emerald-500',
+      bar: 'bg-emerald-500',
+      badge: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+    };
   };
 
-  // Monthly Grid Generation
-  const monthGrid = useMemo(() => {
-    const firstDayOfMonth = new Date(currentYear, currentMonth - 1, 1);
-    const lastDayOfMonth = new Date(currentYear, currentMonth, 0);
-    const totalDaysInMonth = lastDayOfMonth.getDate();
-    const startingDayOfWeek = firstDayOfMonth.getDay(); // 0 = Sun
+  const matchesRoleAndSearch = (roleId: string, title: string, code?: string) => {
+    if (!isGlobalUser && !allowedRoleIdsSet.has(roleId)) return false;
+    if (roleFilter !== 'all' && roleId !== roleFilter) return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return title.toLowerCase().includes(q) || Boolean(code && code.toLowerCase().includes(q));
+  };
 
-    const days: { 
-      dayNumber: number | null; 
-      dateStr: string | null; 
-      isWeekendDay: boolean; 
-      rituals: DailyRitual[]; 
-      blocks: RoutineBlock[];
-      hasMonthlySpecial: boolean;
-      hasCouncilSpecial: boolean;
-      hasWeeklySpecial: boolean;
-    }[] = [];
+  // Monta a lista cronológica unificada de atividades para qualquer data
+  const buildActivitiesForDate = (dateStr: string, includeGoogle = false): AgendaItemEntry[] => {
+    const items: AgendaItemEntry[] = [];
 
-    // Empty slots before 1st of month
-    for (let i = 0; i < startingDayOfWeek; i++) {
-      days.push({
-        dayNumber: null,
-        dateStr: null,
-        isWeekendDay: false,
-        rituals: [],
-        blocks: [],
-        hasMonthlySpecial: false,
-        hasCouncilSpecial: false,
-        hasWeeklySpecial: false
+    if (typeFilter === 'all' || typeFilter === 'rituals') {
+      rituals.forEach((rit) => {
+        if (!matchesRoleAndSearch(rit.roleId, rit.title, rit.code)) return;
+        if (!isRitualScheduledForDate(rit, dateStr)) return;
+
+        const role = roleMap.get(rit.roleId);
+        const startTime = (rit.timeSlot || '08:00').trim();
+        const endTime = addMinutesToTime(startTime, rit.durationMinutes || 30);
+        const isCouncil =
+          rit.type === 'board_council' || rit.title.toLowerCase().includes('conselho');
+
+        items.push({
+          kind: 'ritual',
+          id: `rit-${rit.id}`,
+          sortTime: startTime,
+          timeLabel: `${startTime} – ${endTime}`,
+          title: rit.title,
+          subtitle: `${rit.agendaItems?.length || 0} tópicos na pauta • ${rit.durationMinutes} min`,
+          code: rit.code || 'RITO',
+          roleId: rit.roleId,
+          roleTitle: role?.title || 'Diretoria',
+          roleCode: role?.code || 'CAD',
+          isCouncil,
+          ritual: rit
+        });
       });
     }
 
-    // Days in current month
-    for (let day = 1; day <= totalDaysInMonth; day++) {
-      const dayStr = String(day).padStart(2, '0');
-      const monthStr = String(currentMonth).padStart(2, '0');
-      const dateStr = `${currentYear}-${monthStr}-${dayStr}`;
-      const isWeekendDay = isWeekend(dateStr);
+    if (typeFilter === 'all' || typeFilter === 'blocks') {
+      blocks.forEach((blk) => {
+        if (!matchesRoleAndSearch(blk.roleId, blk.title, blk.code)) return;
+        if (!isBlockScheduledForDate(blk, dateStr)) return;
 
-      const dayRituals = rituals.filter(r => {
-        if (roleFilter !== 'all' && r.roleId !== roleFilter) return false;
-        if (frequencyFilter !== 'all' && r.frequency !== frequencyFilter) return false;
-        if (!matchesSearch(r.title, r.code)) return false;
-        return isRitualScheduledForDate(r, dateStr);
-      });
+        const role = roleMap.get(blk.roleId);
+        const rawWindow = blk.timeWindow || '08:00 - 08:30';
+        const startPart = rawWindow.split('-')[0]?.trim() || '08:00';
+        const formattedWindow = rawWindow.replace(/\s*-\s*/, ' – ');
 
-      const dayBlocks = blocks.filter(b => {
-        if (roleFilter !== 'all' && b.roleId !== roleFilter) return false;
-        if (frequencyFilter !== 'all' && b.frequency !== frequencyFilter) return false;
-        if (!matchesSearch(b.title, b.code)) return false;
-        return isBlockScheduledForDate(b, dateStr);
-      });
-
-      const hasMonthlySpecial = dayRituals.some(r => r.frequency === 'monthly') || dayBlocks.some(b => b.frequency === 'monthly');
-      const hasCouncilSpecial = dayRituals.some(r => r.type === 'board_council' || r.title.toLowerCase().includes('conselho'));
-      const hasWeeklySpecial = dayRituals.some(r => r.frequency === 'weekly') || dayBlocks.some(b => b.frequency === 'weekly');
-
-      days.push({
-        dayNumber: day,
-        dateStr,
-        isWeekendDay,
-        rituals: dayRituals,
-        blocks: dayBlocks,
-        hasMonthlySpecial,
-        hasCouncilSpecial,
-        hasWeeklySpecial
+        items.push({
+          kind: 'block',
+          id: `blk-${blk.id}`,
+          sortTime: startPart,
+          timeLabel: formattedWindow,
+          title: blk.title,
+          subtitle: blk.deliverable || 'Rotina operacional padronizada',
+          code: blk.code || 'POP',
+          roleId: blk.roleId,
+          roleTitle: role?.title || 'Cadeira',
+          roleCode: role?.code || 'CAD',
+          block: blk
+        });
       });
     }
 
-    return days;
-  }, [currentYear, currentMonth, rituals, blocks, roleFilter, frequencyFilter, searchQuery]);
+    if (includeGoogle && typeFilter !== 'rituals') {
+      googleEvents.forEach((evt) => {
+        if (searchQuery.trim() && !evt.summary.toLowerCase().includes(searchQuery.toLowerCase())) {
+          return;
+        }
+        items.push({
+          kind: 'google',
+          id: `gcal-${evt.id}`,
+          sortTime: evt.startTime || '09:00',
+          timeLabel: `${evt.startTime} – ${evt.endTime}`,
+          title: evt.summary,
+          subtitle: evt.location ? `Local: ${evt.location}` : 'Google Agenda',
+          code: 'G-CAL',
+          googleEvent: evt
+        });
+      });
+    }
 
-  // Weekly Grid Computation
-  const weekDays = useMemo(() => {
+    return items.sort((a, b) => a.sortTime.localeCompare(b.sortTime));
+  };
+
+  // Dados da Agenda do dia selecionado
+  const dayAgenda = useMemo(() => {
+    const weekend = isWeekend(inspectedDate);
+    const items = buildActivitiesForDate(inspectedDate, true);
+    const nextBusinessDayStr = weekend ? getNextBusinessDay(inspectedDate) : null;
+    return {
+      isWeekendDay: weekend,
+      items,
+      nextBusinessDayStr,
+      nextBusinessDayFormatted: nextBusinessDayStr ? formatDateBR(nextBusinessDayStr) : null,
+      fullDateDisplay: getFullDateDisplay(inspectedDate)
+    };
+  }, [
+    inspectedDate,
+    rituals,
+    blocks,
+    googleEvents,
+    roleFilter,
+    typeFilter,
+    searchQuery,
+    isGlobalUser,
+    allowedRoleIdsSet
+  ]);
+
+  // Dados da Semana (disponível apenas com cadeira única selecionada)
+  const weekSchedule = useMemo(() => {
     const baseDate = parseLocalDate(inspectedDate);
-    const dayOfWeek = baseDate.getDay();
-    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const dow = baseDate.getDay();
+    const diffToMonday = dow === 0 ? -6 : 1 - dow;
     const monday = new Date(baseDate);
     monday.setDate(baseDate.getDate() + diffToMonday);
 
-    const result = [];
-    const dayNames = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+    const names = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+    const days = [];
 
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const dayNum = String(d.getDate()).padStart(2, '0');
-      const dateStr = `${y}-${m}-${dayNum}`;
-      const isWeekendDay = isWeekend(dateStr);
-
-      const dayRituals = rituals.filter(r => {
-        if (roleFilter !== 'all' && r.roleId !== roleFilter) return false;
-        if (frequencyFilter !== 'all' && r.frequency !== frequencyFilter) return false;
-        if (!matchesSearch(r.title, r.code)) return false;
-        return isRitualScheduledForDate(r, dateStr);
-      });
-
-      const dayBlocks = blocks.filter(b => {
-        if (roleFilter !== 'all' && b.roleId !== roleFilter) return false;
-        if (frequencyFilter !== 'all' && b.frequency !== frequencyFilter) return false;
-        if (!matchesSearch(b.title, b.code)) return false;
-        return isBlockScheduledForDate(b, dateStr);
-      });
-
-      result.push({
-        dayName: dayNames[i],
+      const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      days.push({
+        dayName: names[i],
         dayNumber: d.getDate(),
         dateStr,
         dateFormatted: formatDateBR(dateStr),
-        isWeekendDay,
-        rituals: dayRituals,
-        blocks: dayBlocks
+        isWeekendDay: isWeekend(dateStr),
+        items: buildActivitiesForDate(dateStr, dateStr === inspectedDate)
       });
     }
-    return result;
-  }, [inspectedDate, rituals, blocks, roleFilter, frequencyFilter, searchQuery]);
+    return days;
+  }, [
+    inspectedDate,
+    rituals,
+    blocks,
+    googleEvents,
+    roleFilter,
+    typeFilter,
+    searchQuery,
+    isGlobalUser,
+    allowedRoleIdsSet
+  ]);
 
-  // Formata eventos do Google Agenda como entregas normais integradas
-  const googleEventDeliverables = useMemo(() => {
-    return googleEvents.map((evt, idx) => ({
-      id: `google-cal-${evt.id || idx}`,
-      roleId: '',
-      title: evt.summary || 'Compromisso Externo',
-      macroprocess: 'Agenda & Reuniões',
-      deliverable: evt.description || (evt.location ? `Local: ${evt.location}` : 'Compromisso sincronizado do Google Agenda'),
-      timeWindow: `${evt.startTime} - ${evt.endTime}`,
-      criticality: 'medium',
-      frequency: 'daily' as const,
-      isCoreBlock: false,
-      code: 'G-CAL',
-      isGoogleCalendar: true,
-      htmlLink: evt.htmlLink
-    } as any));
-  }, [googleEvents]);
+  // Dados do Mês (disponível apenas com cadeira única selecionada)
+  const monthGrid = useMemo(() => {
+    const firstDay = new Date(currentYear, currentMonth - 1, 1);
+    const totalDays = new Date(currentYear, currentMonth, 0).getDate();
+    const startOffset = firstDay.getDay(); // 0 = Dom
 
-  // Data for the Inspected Date details
-  const inspectedData = useMemo(() => {
-    const isWeekendDay = isWeekend(inspectedDate);
-    const dayRituals = rituals.filter(r => {
-      if (roleFilter !== 'all' && r.roleId !== roleFilter) return false;
-      if (!matchesSearch(r.title, r.code)) return false;
-      return isRitualScheduledForDate(r, inspectedDate);
-    });
-    const regularBlocks = blocks.filter(b => {
-      if (roleFilter !== 'all' && b.roleId !== roleFilter) return false;
-      if (!matchesSearch(b.title, b.code)) return false;
-      return isBlockScheduledForDate(b, inspectedDate);
-    });
+    const cells: {
+      dayNumber: number | null;
+      dateStr: string | null;
+      isWeekendDay: boolean;
+      items: AgendaItemEntry[];
+    }[] = [];
 
-    // Mescla os eventos do Google Agenda diretamente nas Entregas do dia em ordem cronológica
-    const dayBlocks = [...regularBlocks, ...googleEventDeliverables].sort((a, b) => {
-      const timeA = a.timeWindow?.split(' - ')[0] || '00:00';
-      const timeB = b.timeWindow?.split(' - ')[0] || '00:00';
-      return timeA.localeCompare(timeB);
-    });
+    for (let i = 0; i < startOffset; i++) {
+      cells.push({ dayNumber: null, dateStr: null, isWeekendDay: false, items: [] });
+    }
 
-    const nextBusinessDayStr = isWeekendDay ? getNextBusinessDay(inspectedDate) : null;
-    const nextBusinessDayFormatted = nextBusinessDayStr ? formatDateBR(nextBusinessDayStr) : null;
+    for (let day = 1; day <= totalDays; day++) {
+      const dateStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(
+        day
+      ).padStart(2, '0')}`;
+      cells.push({
+        dayNumber: day,
+        dateStr,
+        isWeekendDay: isWeekend(dateStr),
+        items: buildActivitiesForDate(dateStr, false)
+      });
+    }
 
-    const totalTopics = dayRituals.reduce((acc, r) => acc + (r.agendaItems?.length || 0), 0);
+    return cells;
+  }, [
+    currentYear,
+    currentMonth,
+    rituals,
+    blocks,
+    roleFilter,
+    typeFilter,
+    searchQuery,
+    isGlobalUser,
+    allowedRoleIdsSet
+  ]);
 
-    return {
-      dateStr: inspectedDate,
-      dateFormatted: formatDateBR(inspectedDate),
-      fullDateDisplay: getFullDateDisplay(inspectedDate),
-      isWeekendDay,
-      nextBusinessDayStr,
-      nextBusinessDayFormatted,
-      rituals: dayRituals,
-      blocks: dayBlocks,
-      totalTopics
-    };
-  }, [inspectedDate, rituals, blocks, roleFilter, searchQuery, googleEventDeliverables]);
+  const handleOpenItemModal = (entry: AgendaItemEntry) => {
+    if (entry.kind === 'ritual') {
+      setSelectedRitualForModal(entry.ritual);
+    } else if (entry.kind === 'block') {
+      setSelectedBlockForModal(entry.block);
+    } else {
+      setSelectedGoogleForModal(entry.googleEvent);
+    }
+  };
 
-  // Overall counts for summary
-  const summaryCounts = useMemo(() => {
-    let monthlyRitualsCount = 0;
-    let monthlyBlocksCount = 0;
-    let daysWithSpecial = 0;
-
-    monthGrid.forEach(d => {
-      if (d.dayNumber) {
-        monthlyRitualsCount += d.rituals.length;
-        monthlyBlocksCount += d.blocks.length;
-        if (d.hasMonthlySpecial || d.hasWeeklySpecial) {
-          daysWithSpecial++;
-        }
-      }
-    });
-
-    return {
-      monthlyRitualsCount,
-      monthlyBlocksCount,
-      daysWithSpecial
-    };
-  }, [monthGrid]);
+  const todayIso = new Date().toISOString().split('T')[0];
+  const selectedRoleObj = roleFilter !== 'all' ? roleMap.get(roleFilter) : null;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5 pb-16">
-      
+    <div className="max-w-5xl mx-auto space-y-4 pb-16">
       {/* ========================================================================= */}
-      {/* 1. HERO CADENCE HEADER (Atlas Executive Glassmorphism) */}
+      {/* BARRA SUPERIOR LIMPA: DATA + NAVEGADOR PADRÃO + SELETOR DE CADEIRA & VISÃO */}
       {/* ========================================================================= */}
-      <div className="bg-gradient-to-r from-white via-slate-50 to-white dark:from-[#0f172a] dark:via-[#111c33] dark:to-[#0f172a] border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 shadow-sm relative overflow-hidden transition-all">
-        {/* Subtle Ambient Glow */}
-        <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-br from-atlas-500/15 via-blue-500/10 to-transparent rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-10 -left-10 w-80 h-80 bg-gradient-to-tr from-emerald-500/10 via-transparent to-transparent rounded-full blur-2xl pointer-events-none" />
-
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 relative z-10">
-          <div className="space-y-1.5">
+      <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Título Limpo da Data / Período */}
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-mono font-bold uppercase tracking-wider px-3 py-1 rounded-full bg-atlas-50 dark:bg-atlas-950/80 text-atlas-700 dark:text-atlas-300 border border-atlas-200/90 dark:border-atlas-800/80 flex items-center gap-1.5 shadow-2xs">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                Governança RGR • Cadência Executiva
-              </span>
-              <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-                {viewMode === 'day' && '⚡ Visão de Agenda Dia a Dia'}
-                {viewMode === 'week' && '📆 Grade Semanal com Horários'}
-                {viewMode === 'month' && '📅 Visão Mensal Consolidada'}
-              </span>
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                {viewMode === 'day' && dayAgenda.fullDateDisplay}
+                {viewMode === 'week' &&
+                  `Semana de ${weekSchedule[0]?.dateFormatted} a ${weekSchedule[6]?.dateFormatted}`}
+                {viewMode === 'month' && `${monthNames[currentMonth - 1]} de ${currentYear}`}
+              </h1>
+              {viewMode === 'day' && (
+                <span
+                  className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                    dayAgenda.isWeekendDay
+                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800'
+                  }`}
+                >
+                  {dayAgenda.isWeekendDay ? 'Fim de Semana' : 'Dia Útil'}
+                </span>
+              )}
             </div>
-
-            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-              Agenda & Cadência de Ritos
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-2xl">
-              Visão executiva diária de <strong>Ritos de Despacho</strong>, <strong>Sessões de Conselho</strong> e <strong>Entregas Operacionais (POPs)</strong>.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {viewMode === 'day'
+                ? `${dayAgenda.items.length} ${
+                    dayAgenda.items.length === 1 ? 'atividade programada' : 'atividades programadas'
+                  }${selectedRoleObj ? ` • ${selectedRoleObj.title}` : ''}`
+                : selectedRoleObj
+                ? `${selectedRoleObj.code || 'CAD'} • ${selectedRoleObj.title}`
+                : 'Agenda Corporativa'}
             </p>
           </div>
 
-          {/* Controls: View Switcher & Month Navigation */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
-            {/* View Mode Segmented Control: 1. Agenda (Dia), 2. Semanal, 3. Mensal */}
-            <div className="flex items-center bg-slate-100/90 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs shadow-inner">
+          {/* Controles Principais: Navegador de Datas (padrão do sistema) + Alternador de Visão */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {/* Navegador de Datas enxuto igual ao topo */}
+            <div className="flex items-center bg-white dark:bg-[#111827] border border-slate-200 dark:border-[#1e293b] rounded-lg shrink-0 shadow-2xs overflow-hidden">
               <button
                 type="button"
-                onClick={() => setViewMode('day')}
-                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                  viewMode === 'day'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02]'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                onClick={handlePrev}
+                disabled={viewMode !== 'month' && isAtMinDate}
+                className={`px-2.5 py-1.5 transition-colors border-r border-slate-100 dark:border-[#1a2333] ${
+                  viewMode !== 'month' && isAtMinDate
+                    ? 'opacity-30 cursor-not-allowed text-slate-300 dark:text-slate-600'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
                 }`}
-                title="Visão principal: Agenda dia a dia"
+                title="Período anterior"
               >
-                <Zap className="w-3.5 h-3.5 text-amber-500" />
-                <span>Agenda</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
+
+              <div className="relative flex items-center gap-1.5 px-3 py-1.5">
+                <CalendarIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white tracking-wide">
+                  {viewMode === 'month'
+                    ? `${String(currentMonth).padStart(2, '0')}/${currentYear}`
+                    : formatDateBR(inspectedDate)}
+                </span>
+                <input
+                  type="date"
+                  min={SYSTEM_START_DATE}
+                  value={inspectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) applyDate(e.target.value);
+                  }}
+                  className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                  title="Selecionar data"
+                />
+                <button
+                  type="button"
+                  onClick={handleToday}
+                  className="relative z-10 text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:underline ml-1 pl-2 border-l border-slate-200 dark:border-slate-800 cursor-pointer"
+                >
+                  Hoje
+                </button>
+              </div>
 
               <button
                 type="button"
-                disabled={roleFilter === 'all'}
-                onClick={() => {
-                  if (roleFilter !== 'all') setViewMode('week');
-                }}
-                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center gap-1.5 ${
-                  roleFilter === 'all'
-                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
-                    : viewMode === 'week'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02] cursor-pointer'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
-                }`}
-                title={roleFilter === 'all' ? 'Selecione uma cadeira única para abrir a visão semanal' : 'Grade Semanal da cadeira selecionada'}
+                onClick={handleNext}
+                className="px-2.5 py-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors border-l border-slate-100 dark:border-[#1a2333] cursor-pointer"
+                title="Próximo período"
               >
-                <Clock className="w-3.5 h-3.5" />
-                <span>Semanal</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={roleFilter === 'all'}
-                onClick={() => {
-                  if (roleFilter !== 'all') setViewMode('month');
-                }}
-                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center gap-1.5 ${
-                  roleFilter === 'all'
-                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
-                    : viewMode === 'month'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02] cursor-pointer'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
-                }`}
-                title={roleFilter === 'all' ? 'Selecione uma cadeira única para abrir a visão mensal' : 'Grade Mensal da cadeira selecionada'}
-              >
-                <CalendarIcon className="w-3.5 h-3.5" />
-                <span>Mensal</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Date Navigator */}
-            <div className="flex items-center gap-1 bg-white dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs">
+            {/* Alternador de Visão: 1. Agenda | 2. Semanal | 3. Mensal */}
+            <div className="flex items-center bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs">
               <button
                 type="button"
-                onClick={handlePrevMonth}
-                className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                title="Mês Anterior"
+                onClick={() => setViewMode('day')}
+                className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
+                  viewMode === 'day'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="font-bold text-xs sm:text-sm text-slate-800 dark:text-slate-200 px-3 min-w-[130px] text-center font-mono">
-                {monthNames[currentMonth - 1]} / {currentYear}
-              </span>
-              <button
-                type="button"
-                onClick={handleNextMonth}
-                className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                title="Próximo Mês"
-              >
-                <ChevronRight className="w-4 h-4" />
+                Agenda
               </button>
               <button
                 type="button"
-                onClick={handleToday}
-                className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 shadow-xs transition-transform active:scale-95 cursor-pointer ml-1"
+                disabled={!isSingleChairSelected}
+                onClick={() => {
+                  if (isSingleChairSelected) setViewMode('week');
+                }}
+                className={`px-3 py-1 rounded-md transition-all ${
+                  !isSingleChairSelected
+                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
+                    : viewMode === 'week'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs cursor-pointer'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
+                }`}
+                title={
+                  !isSingleChairSelected
+                    ? 'Selecione uma cadeira única para habilitar a visão Semanal'
+                    : 'Visão Semanal'
+                }
               >
-                Hoje
+                Semanal
+              </button>
+              <button
+                type="button"
+                disabled={!isSingleChairSelected}
+                onClick={() => {
+                  if (isSingleChairSelected) setViewMode('month');
+                }}
+                className={`px-3 py-1 rounded-md transition-all ${
+                  !isSingleChairSelected
+                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
+                    : viewMode === 'month'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-2xs cursor-pointer'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
+                }`}
+                title={
+                  !isSingleChairSelected
+                    ? 'Selecione uma cadeira única para habilitar a visão Mensal'
+                    : 'Visão Mensal'
+                }
+              >
+                Mensal
               </button>
             </div>
           </div>
         </div>
 
-        {/* Quick Date Jumps (Ontem, Hoje, Amanhã, Próxima Segunda) */}
-        <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-medium">
-            <span className="text-[11px] font-mono uppercase text-slate-400">Atalhos:</span>
-            <button
-              type="button"
-              onClick={() => handleQuickJump(0)}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer font-medium"
-            >
-              Hoje
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickJump(1)}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer font-medium"
-            >
-              Amanhã
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const nextMon = getNextBusinessDay(new Date().toISOString().split('T')[0]);
-                setInspectedDate(nextMon);
-                onSelectDate(nextMon);
-              }}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer font-medium"
-            >
-              Próx. Dia Útil
-            </button>
+        {/* Linha Secundária Discreta: Seletor de Cadeira + Filtro de Tipo + Busca + Google Agenda */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Seletor de Cadeiras com escopo de permissão */}
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+              <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                disabled={hasSingleAllowedRole}
+                className={`bg-transparent font-medium text-slate-800 dark:text-slate-200 focus:outline-none text-xs ${
+                  hasSingleAllowedRole ? 'cursor-default' : 'cursor-pointer'
+                }`}
+              >
+                {!hasSingleAllowedRole && (
+                  <option value="all" className="dark:bg-slate-900">
+                    {isGlobalUser
+                      ? `Todas as Cadeiras (${userAllowedRoles.length})`
+                      : `Minhas Cadeiras (${userAllowedRoles.length})`}
+                  </option>
+                )}
+                {userAllowedRoles.map((r) => (
+                  <option key={r.id} value={r.id} className="dark:bg-slate-900">
+                    {r.code ? `${r.code} • ${r.title}` : r.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Filtro de Tipo enxuto */}
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+              <ListTodo className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as 'all' | 'rituals' | 'blocks')}
+                className="bg-transparent font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer text-xs"
+              >
+                <option value="all" className="dark:bg-slate-900">
+                  Todas as Atividades
+                </option>
+                <option value="rituals" className="dark:bg-slate-900">
+                  Apenas Ritos & Reuniões
+                </option>
+                <option value="blocks" className="dark:bg-slate-900">
+                  Apenas Rotinas (POPs)
+                </option>
+              </select>
+            </div>
+
+            {/* Busca rápida */}
+            <div className="relative w-48 sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filtrar atividade..."
+                className="w-full pl-8 pr-6 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:border-slate-400 dark:focus:border-slate-600"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Integração com Google Agenda (Celular / Nativo) */}
+          {/* Integração discreta com Google Agenda */}
           <div className="flex items-center gap-2">
             {currentUser?.googleConnectedEmail ? (
-              <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 px-3 py-1.5 rounded-xl">
-                <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-medium">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span className="font-semibold">Google Agenda Conectada:</span>
-                  <span className="font-mono text-emerald-700 dark:text-emerald-400">{currentUser.googleConnectedEmail}</span>
-                </div>
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5 rounded-lg">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="text-[11px] text-slate-600 dark:text-slate-300 font-mono truncate max-w-[160px]">
+                  {currentUser.googleConnectedEmail}
+                </span>
                 <button
                   type="button"
                   onClick={handleSyncGoogle}
                   disabled={isSyncingGoogle}
-                  className="ml-1 px-2.5 py-0.5 text-[11px] font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-all disabled:opacity-50 cursor-pointer flex items-center gap-1 shadow-2xs"
-                  title="Sincronizar eventos de hoje/inspecionados para o Google Agenda"
+                  className="p-0.5 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer disabled:opacity-50"
+                  title="Sincronizar agora com Google Agenda"
                 >
-                  {isSyncingGoogle ? (
-                    <>
-                      <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      Sincronizando...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3 h-3" />
-                      Sincronizar Agora
-                    </>
-                  )}
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingGoogle ? 'animate-spin' : ''}`} />
                 </button>
                 <button
                   type="button"
                   onClick={handleDisconnectGoogle}
-                  className="text-slate-400 hover:text-red-500 transition-colors p-0.5 ml-0.5 cursor-pointer"
+                  className="p-0.5 text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
                   title="Desconectar Google Agenda"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -796,1047 +935,351 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <button
                 type="button"
                 onClick={handleConnectGoogle}
-                className="flex items-center gap-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-xl shadow-xs transition-all cursor-pointer font-semibold text-xs active:scale-95"
+                className="flex items-center gap-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer font-medium text-xs"
               >
-                <svg className="w-4 h-4" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                </svg>
-                <span>Conectar Google Agenda</span>
+                <Sparkles className="w-3.5 h-3.5 text-blue-500" />
+                <span>Google Agenda</span>
               </button>
             )}
-
-            <div className="flex items-center gap-3 text-xs font-mono text-slate-500 dark:text-slate-400 ml-2">
-              <span>Ritos no Mês: <strong className="text-slate-900 dark:text-white font-bold">{summaryCounts.monthlyRitualsCount}</strong></span>
-              <span>•</span>
-              <span>Entregas POP: <strong className="text-slate-900 dark:text-white font-bold">{summaryCounts.monthlyBlocksCount}</strong></span>
-              <span>•</span>
-              <span>Dias Críticos: <strong className="text-amber-600 dark:text-amber-400 font-bold">{summaryCounts.daysWithSpecial}</strong></span>
-            </div>
           </div>
         </div>
 
-        {/* Feedback de Sincronização */}
         {syncFeedback && (
-          <div className={`mt-3 p-2.5 rounded-xl text-xs flex items-center justify-between border ${
-            syncFeedback.type === 'success' 
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' 
-              : 'bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
-          }`}>
+          <div
+            className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between border ${
+              syncFeedback.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              {syncFeedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              ) : (
-                <X className="w-4 h-4 text-red-600 shrink-0" />
-              )}
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{syncFeedback.message}</span>
             </div>
             <button
               type="button"
               onClick={() => setSyncFeedback(null)}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer ml-3 font-bold"
+              className="text-slate-400 hover:text-slate-600 cursor-pointer ml-2"
             >
-              ×
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
       </div>
 
       {/* ========================================================================= */}
-      {/* 2. FILTERS & SEARCH TOOLBAR (Lista Suspensa de Cadeiras & Filtros) */}
+      {/* 1. VISÃO PRINCIPAL: AGENDA (LISTA CRONOLÓGICA LIMPA DE ATIVIDADES DO DIA) */}
       {/* ========================================================================= */}
-      <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        
-        {/* Filters Group: Dropdowns */}
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          
-          {/* Chair Dropdown (Lista Suspensa) */}
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/90 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
-            <Building2 className="w-3.5 h-3.5 text-atlas-500 shrink-0" />
-            <span className="text-slate-500 font-medium shrink-0">Cadeira:</span>
-            <select
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              disabled={userAllowedRoles.length <= 1}
-              className={`bg-transparent font-semibold text-slate-800 dark:text-slate-200 focus:outline-none pr-1 text-xs ${
-                userAllowedRoles.length <= 1 ? 'cursor-default' : 'cursor-pointer'
-              }`}
-            >
-              {isGlobalUser && (
-                <option value="all" className="dark:bg-slate-900">
-                  Todas as Cadeiras ({roles.length} Diretorias)
-                </option>
+      {viewMode === 'day' && (
+        <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs">
+          {dayAgenda.isWeekendDay && dayAgenda.items.length === 0 ? (
+            <div className="py-16 px-4 text-center max-w-md mx-auto space-y-3">
+              <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
+                <Coffee className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  Sem expediente programado
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Não há atividades ou ritos agendados para este fim de semana.
+                </p>
+              </div>
+              {dayAgenda.nextBusinessDayStr && (
+                <button
+                  type="button"
+                  onClick={() => applyDate(dayAgenda.nextBusinessDayStr!)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <span>Avançar para {dayAgenda.nextBusinessDayFormatted}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               )}
-              {userAllowedRoles.map(r => (
-                <option key={r.id} value={r.id} className="dark:bg-slate-900">
-                  {r.code || 'CAD'} • {r.title}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Type Dropdown */}
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/90 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
-            <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="text-slate-500 font-medium shrink-0">Tipo:</span>
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as any)}
-              className="bg-transparent font-semibold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer pr-1 text-xs"
-            >
-              <option value="all" className="dark:bg-slate-900">Ritos & Entregáveis (POPs)</option>
-              <option value="rituals" className="dark:bg-slate-900">Apenas Ritos Executivos</option>
-              <option value="blocks" className="dark:bg-slate-900">Apenas Entregáveis (POPs)</option>
-            </select>
-          </div>
-
-          {/* Frequency Dropdown */}
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/90 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
-            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="text-slate-500 font-medium shrink-0">Frequência:</span>
-            <select
-              value={frequencyFilter}
-              onChange={(e) => setFrequencyFilter(e.target.value as any)}
-              className="bg-transparent font-semibold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer pr-1 text-xs"
-            >
-              <option value="all" className="dark:bg-slate-900">Todas as Frequências</option>
-              <option value="daily" className="dark:bg-slate-900">Diários (Seg a Sex)</option>
-              <option value="weekly" className="dark:bg-slate-900">Semanais (Conselho / Comitês)</option>
-              <option value="monthly" className="dark:bg-slate-900">Mensais (Tributos, Ponto, VT, Folha, DRE)</option>
-            </select>
-          </div>
-
-        </div>
-
-        {/* Live Search Input */}
-        <div className="relative w-full sm:w-64">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar rito ou POP..."
-            className="w-full pl-8 pr-7 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-atlas-500 transition-all shadow-2xs"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 3. MAIN INTERACTIVE CONTENT AREA (Grid vs Schedule vs Feed + Inspector) */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        {/* Main Calendar Space (8 or 9 cols) */}
-        <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-          
-          {/* --------------------------------------------------------------------- */}
-          {/* VIEW 1: MONTHLY INTERACTIVE GRID */}
-          {/* --------------------------------------------------------------------- */}
-          {viewMode === 'month' && (
-            <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs transition-all">
-              
-              {/* Day of Week Headers */}
-              <div className="grid grid-cols-7 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-[#090d16] text-center text-xs font-bold text-slate-500 dark:text-slate-400 py-3 tracking-wider uppercase">
-                <span className="text-slate-400">Dom</span>
-                <span>Seg</span>
-                <span>Ter</span>
-                <span>Qua</span>
-                <span>Qui</span>
-                <span>Sex</span>
-                <span className="text-slate-400">Sáb</span>
-              </div>
-
-              {/* Month Day Cells */}
-              <div className="grid grid-cols-7 divide-x divide-y divide-slate-100 dark:divide-slate-800/80">
-                {monthGrid.map((day, idx) => {
-                  if (!day.dayNumber || !day.dateStr) {
-                    return (
-                      <div key={idx} className="min-h-[125px] p-2 bg-slate-50/30 dark:bg-slate-900/10" />
-                    );
-                  }
-
-                  const isToday = day.dateStr === new Date().toISOString().split('T')[0];
-                  const isSelected = day.dateStr === inspectedDate;
-                  const isSystemActiveDate = day.dateStr === selectedDate;
-
-                  const visibleRituals = typeFilter === 'blocks' ? [] : day.rituals;
-                  const visibleBlocks = typeFilter === 'rituals' ? [] : day.blocks;
-                  const totalItems = visibleRituals.length + visibleBlocks.length;
-
-                  // Workload density (for progress line at cell bottom)
-                  const densityScore = Math.min(100, totalItems * 18);
-
-                  return (
-                    <div
-                      key={day.dateStr}
-                      onClick={() => {
-                        setInspectedDate(day.dateStr!);
-                        onSelectDate(day.dateStr!);
-                      }}
-                      className={`min-h-[125px] p-2 flex flex-col justify-between transition-all cursor-pointer relative group hover:-translate-y-0.5 hover:shadow-md ${
-                        isSelected 
-                          ? 'ring-2 ring-atlas-500 bg-atlas-50/30 dark:bg-atlas-950/30 z-10' 
-                          : isToday
-                          ? 'bg-blue-50/30 dark:bg-blue-950/20'
-                          : day.isWeekendDay
-                          ? 'bg-slate-50/50 dark:bg-slate-900/30'
-                          : 'bg-white dark:bg-[#0f172a] hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
-                      }`}
-                    >
-                      {/* Cell Header: Day Number and Indicators */}
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className={`w-6 h-6 rounded-full flex items-center justify-center font-mono text-xs font-bold transition-transform group-hover:scale-110 ${
-                          isToday 
-                            ? 'bg-blue-600 text-white shadow-xs' 
-                            : isSelected
-                            ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
-                            : isSystemActiveDate
-                            ? 'bg-atlas-600 text-white'
-                            : day.isWeekendDay
-                            ? 'text-slate-400 dark:text-slate-500 font-normal'
-                            : 'text-slate-700 dark:text-slate-300'
-                        }`}>
-                          {day.dayNumber}
-                        </span>
-
-                        <div className="flex items-center gap-1">
-                          {day.hasCouncilSpecial && (
-                            <span 
-                              className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 shadow-2xs flex items-center gap-0.5" 
-                              title="Sessão de Conselho / Comitê Deliberativo"
-                            >
-                              <Landmark className="w-2.5 h-2.5" />
-                              <span>Conselho</span>
-                            </span>
-                          )}
-                          {day.hasMonthlySpecial && !day.hasCouncilSpecial && (
-                            <span 
-                              className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shadow-2xs" 
-                              title="Marco Crítico Mensal (Tributos, Ponto, Salários ou DRE)"
-                            >
-                              ★ Mensal
-                            </span>
-                          )}
-                          {day.isWeekendDay && (
-                            <span className="text-[10px] text-slate-400 font-mono">Pausa</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Content pills inside the day */}
-                      <div className="space-y-1 flex-1 overflow-hidden">
-                        
-                        {/* Weekend State */}
-                        {day.isWeekendDay ? (
-                          <div className="h-full flex items-center justify-center py-4 opacity-40 group-hover:opacity-80 transition-opacity">
-                            <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
-                              <Coffee className="w-3.5 h-3.5" />
-                              <span>Pausa</span>
-                            </span>
-                          </div>
-                        ) : (
-                          <>
-                            {/* Rituals List: Clickable to open Modal! */}
-                            {visibleRituals.slice(0, 2).map((rit) => {
-                              const colors = getRoleColor(rit.roleId);
-                              const isCouncil = rit.type === 'board_council' || rit.title.toLowerCase().includes('conselho');
-                              const cleanTitle = rit.title
-                                .replace(/^(Rito de\s+|Mesa de\s+|Sessão Deliberativa do\s+|Comitê Mensal de\s+)/i, '')
-                                .trim();
-
-                              return (
-                                <button
-                                  key={rit.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setInspectedDate(day.dateStr!);
-                                    setSelectedRitualForModal(rit);
-                                  }}
-                                  className="w-full text-left px-1.5 py-0.5 rounded-md text-[10.5px] font-medium flex items-center gap-1.5 border border-slate-200/70 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90 shadow-2xs hover:border-slate-400 dark:hover:border-slate-600 transition-all cursor-pointer group/rit"
-                                  title={`Clique para inspecionar pauta: ${rit.timeSlot} • ${rit.title}`}
-                                >
-                                  <span className={`w-2 h-2 rounded-full shrink-0 ${colors.dot}`} />
-                                  <span className="font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
-                                    {rit.timeSlot}
-                                  </span>
-                                  <span className="truncate text-slate-800 dark:text-slate-200 flex-1">
-                                    {cleanTitle}
-                                  </span>
-                                  <Maximize2 className="w-2.5 h-2.5 text-slate-400 opacity-0 group-hover/rit:opacity-100 transition-opacity shrink-0" />
-                                </button>
-                              );
-                            })}
-
-                            {/* More rituals badge if > 2 */}
-                            {visibleRituals.length > 2 && (
-                              <span className="text-[9px] font-mono text-slate-400 font-semibold pl-1 block">
-                                +{visibleRituals.length - 2} outros ritos
-                              </span>
-                            )}
-
-                            {/* POPs Deliverables Chip */}
-                            {typeFilter === 'blocks' ? (
-                              visibleBlocks.slice(0, 2).map((b) => (
-                                <button
-                                  key={b.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedBlockForModal(b);
-                                  }}
-                                  className="w-full text-left px-1.5 py-0.5 rounded text-[10px] truncate font-medium flex items-center gap-1 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
-                                >
-                                  <FileText className="w-2.5 h-2.5 shrink-0 opacity-70" />
-                                  <span className="truncate">{b.title}</span>
-                                </button>
-                              ))
-                            ) : (
-                              visibleBlocks.length > 0 && (
-                                <div className="mt-1 px-1.5 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800/80 text-[10px] font-mono text-slate-600 dark:text-slate-300 flex items-center justify-between border border-slate-200/60 dark:border-slate-700/60 shadow-2xs">
-                                  <span className="flex items-center gap-1 font-semibold truncate">
-                                    <FileText className="w-2.5 h-2.5 text-blue-500 shrink-0" />
-                                    <span>{visibleBlocks.length} POPs</span>
-                                  </span>
-                                  <span className="text-[9px] text-slate-400 shrink-0">rotina</span>
-                                </div>
-                              )
-                            )}
-
-                            {totalItems === 0 && (
-                              <div className="h-full flex items-center justify-center pt-2">
-                                <span className="text-[10px] text-slate-300 dark:text-slate-600 italic">
-                                  Livre
-                                </span>
-                              </div>
-                            )}
-                          </>
-                        )}
-
-                      </div>
-
-                      {/* Workload Density Bar at bottom */}
-                      {!day.isWeekendDay && totalItems > 0 && (
-                        <div className="mt-1 w-full bg-slate-100 dark:bg-slate-800 h-1 rounded-full overflow-hidden">
-                          <div 
-                            className={`h-full rounded-full transition-all duration-300 ${
-                              densityScore > 60 
-                                ? 'bg-purple-500' 
-                                : densityScore > 30 
-                                ? 'bg-blue-500' 
-                                : 'bg-emerald-500'
-                            }`}
-                            style={{ width: `${densityScore}%` }}
-                          />
-                        </div>
-                      )}
-
-                    </div>
-                  );
-                })}
-              </div>
-
             </div>
-          )}
-
-          {/* --------------------------------------------------------------------- */}
-          {/* VIEW 2: WEEKLY INTERACTIVE TIMETABLE */}
-          {/* --------------------------------------------------------------------- */}
-          {viewMode === 'week' && (
-            <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
-              
-              <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <CalendarDays className="w-4 h-4 text-atlas-500" />
-                    Grade Semanal: {weekDays[0]?.dateFormatted} a {weekDays[6]?.dateFormatted}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Cronograma executivo com horários deliberativos e entregas por dia
-                  </p>
-                </div>
-              </div>
-
-              {/* 7 Columns for the week */}
-              <div className="grid grid-cols-1 md:grid-cols-7 divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-slate-800">
-                {weekDays.map((wDay) => {
-                  const isToday = wDay.dateStr === new Date().toISOString().split('T')[0];
-                  const isSelected = wDay.dateStr === inspectedDate;
-
-                  return (
-                    <div 
-                      key={wDay.dateStr}
-                      onClick={() => {
-                        setInspectedDate(wDay.dateStr);
-                        onSelectDate(wDay.dateStr);
-                      }}
-                      className={`p-3 min-h-[380px] flex flex-col justify-start transition-colors cursor-pointer ${
-                        isSelected 
-                          ? 'bg-atlas-50/25 dark:bg-atlas-950/25 ring-2 ring-atlas-500 z-10' 
-                          : isToday
-                          ? 'bg-blue-50/20 dark:bg-blue-950/20'
-                          : wDay.isWeekendDay
-                          ? 'bg-slate-50/50 dark:bg-slate-900/30'
-                          : 'bg-white dark:bg-[#0f172a] hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
-                      }`}
-                    >
-                      {/* Column Header */}
-                      <div className="pb-2.5 mb-3 border-b border-slate-100 dark:border-slate-800 text-center">
-                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                          {wDay.dayName}
-                        </span>
-                        <div className="flex items-center justify-center gap-1 mt-1">
-                          <span className={`w-7 h-7 rounded-full flex items-center justify-center font-mono text-xs font-bold ${
-                            isToday 
-                              ? 'bg-blue-600 text-white shadow-xs' 
-                              : isSelected 
-                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs' 
-                              : 'text-slate-800 dark:text-slate-200'
-                          }`}>
-                            {wDay.dayNumber}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Events Stack in this Day */}
-                      <div className="space-y-2 flex-1">
-                        
-                        {/* Ritos Header */}
-                        {wDay.rituals.length > 0 && (
-                          <div className="space-y-1.5">
-                            <span className="text-[9px] font-mono uppercase font-bold text-slate-400 tracking-wider block">
-                              Ritos ({wDay.rituals.length})
-                            </span>
-                            {wDay.rituals.map(rit => {
-                              const colors = getRoleColor(rit.roleId);
-                              const isCouncil = rit.type === 'board_council' || rit.title.toLowerCase().includes('conselho');
-                              return (
-                                <button 
-                                  key={rit.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setInspectedDate(wDay.dateStr);
-                                    setSelectedRitualForModal(rit);
-                                  }}
-                                  className={`w-full text-left p-2 rounded-xl border text-xs ${colors.bg} ${colors.text} ${colors.border} shadow-2xs hover:shadow-md transition-all cursor-pointer`}
-                                >
-                                  <div className="flex items-center justify-between font-bold">
-                                    <span className="flex items-center gap-1">
-                                      {isCouncil ? <Landmark className="w-3 h-3 text-amber-500" /> : <Clock className="w-3 h-3" />}
-                                      {rit.timeSlot}
-                                    </span>
-                                    <span className="text-[9px] font-mono px-1 rounded bg-black/10 dark:bg-white/10">
-                                      {rit.code || 'RIT'}
-                                    </span>
-                                  </div>
-                                  <p className="text-[11px] font-semibold mt-1 leading-snug truncate">
-                                    {rit.title}
-                                  </p>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {/* Entregas POPs Header */}
-                        {wDay.blocks.length > 0 && typeFilter !== 'rituals' && (
-                          <div className="space-y-1.5 pt-2">
-                            <span className="text-[9px] font-mono uppercase font-bold text-slate-400 tracking-wider block">
-                              Entregas ({wDay.blocks.length})
-                            </span>
-                            {wDay.blocks.slice(0, 4).map(b => {
-                              const colors = getRoleColor(b.roleId);
-                              return (
-                                <div 
-                                  key={b.id}
-                                  className={`p-1.5 rounded-lg border text-[11px] ${colors.bg} ${colors.text} ${colors.border}`}
-                                >
-                                  <span className="font-mono text-[9px] block text-slate-400">{b.timeWindow}</span>
-                                  <p className="font-medium truncate">{b.title}</p>
-                                </div>
-                              );
-                            })}
-                            {wDay.blocks.length > 4 && (
-                              <span className="text-[10px] font-mono text-slate-400 block text-center">
-                                +{wDay.blocks.length - 4} entregas
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {wDay.rituals.length === 0 && wDay.blocks.length === 0 && (
-                          <div className="text-center py-8 text-slate-300 dark:text-slate-600 text-xs italic">
-                            {wDay.isWeekendDay ? 'Fim de semana' : 'Sem agendamentos'}
-                          </div>
-                        )}
-
-                      </div>
-
-                    </div>
-                  );
-                })}
-              </div>
-
+          ) : dayAgenda.items.length === 0 ? (
+            <div className="py-16 px-4 text-center text-xs text-slate-400">
+              Nenhuma atividade encontrada para os filtros selecionados nesta data.
             </div>
-          )}
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {dayAgenda.items.map((entry) => {
+                const accent =
+                  entry.kind === 'google'
+                    ? {
+                        dot: 'bg-sky-500',
+                        bar: 'bg-sky-500',
+                        badge:
+                          'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                      }
+                    : getRoleAccent(entry.roleId);
 
-          {/* --------------------------------------------------------------------- */}
-          {/* VIEW 3: EXECUTIVE DAY FEED / VISÃO DE AGENDA DIA A DIA */}
-          {/* --------------------------------------------------------------------- */}
-          {viewMode === 'day' && (
-            <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-6">
-              
-              {/* Day Feed Header with Weekdays Quick Navigation Strip */}
-              <div className="space-y-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                
-                {/* Executive Title & Dispatch Button */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-atlas-50 dark:bg-atlas-950 text-atlas-700 dark:text-atlas-300 border border-atlas-200 dark:border-atlas-800">
-                      Visão de Agenda Dia a Dia
-                    </span>
-                    <h3 className="text-2xl font-black text-slate-900 dark:text-white font-mono mt-1">
-                      {inspectedData.fullDateDisplay}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {inspectedData.rituals.length} ritos deliberativos • {inspectedData.blocks.length} entregas de rotina
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectDate(inspectedDate);
-                        onGoToDispatch();
-                      }}
-                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 font-semibold text-xs transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
-                    >
-                      <span>Despachar Agora</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Day-of-Week Navigation Buttons Strip (Seg, Ter, Qua, Qui, Sex, Sáb, Dom) */}
-                <div className="pt-2">
-                  <div className="text-[11px] font-mono uppercase font-bold text-slate-400 mb-2 flex items-center justify-between">
-                    <span>Navegar pelos Dias da Semana:</span>
-                    <span className="text-[10px] text-slate-400 lowercase">clique para alternar o dia</span>
-                  </div>
-                  <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
-                    {weekDays.map((wDay) => {
-                      const isSelected = wDay.dateStr === inspectedDate;
-                      const isToday = wDay.dateStr === new Date().toISOString().split('T')[0];
-                      const totalItems = wDay.rituals.length + wDay.blocks.length;
-
-                      return (
-                        <button
-                          key={wDay.dateStr}
-                          type="button"
-                          onClick={() => {
-                            setInspectedDate(wDay.dateStr);
-                            onSelectDate(wDay.dateStr);
-                          }}
-                          className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-between min-h-[64px] ${
-                            isSelected
-                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border-slate-900 dark:border-white shadow-md scale-[1.03] z-10'
-                              : isToday
-                              ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-200'
-                              : wDay.isWeekendDay
-                              ? 'bg-slate-50/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 text-slate-400'
-                              : 'bg-slate-50 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 hover:bg-white'
-                          }`}
-                        >
-                          <span className={`text-[10px] font-bold uppercase tracking-wider ${
-                            isSelected ? 'text-white/80 dark:text-slate-900/80' : 'text-slate-400'
-                          }`}>
-                            {wDay.dayName.slice(0, 3)}
-                          </span>
-                          <span className="font-mono text-base font-black leading-none my-0.5">
-                            {wDay.dayNumber}
-                          </span>
-                          <span className={`text-[9px] font-mono px-1 rounded ${
-                            isSelected 
-                              ? 'bg-white/20 dark:bg-black/10 text-white dark:text-slate-900' 
-                              : totalItems > 0 
-                              ? 'text-slate-500 dark:text-slate-400' 
-                              : 'text-slate-300 dark:text-slate-600'
-                          }`}>
-                            {totalItems > 0 ? `${totalItems} itens` : '—'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Day Feed Timeline */}
-              {inspectedData.isWeekendDay ? (
-                <div className="py-12 text-center max-w-md mx-auto space-y-4">
-                  <div className="w-16 h-16 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto shadow-sm">
-                    <Coffee className="w-8 h-8" />
-                  </div>
-                  <div>
-                    <h4 className="text-base font-bold text-slate-800 dark:text-slate-200">
-                      Fim de Semana Livre
-                    </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Não há ritos de governança corporativa agendados para este dia.
-                    </p>
-                  </div>
-                  {inspectedData.nextBusinessDayStr && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectedDate(inspectedData.nextBusinessDayStr!);
-                        onSelectDate(inspectedData.nextBusinessDayStr!);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-atlas-600 hover:bg-atlas-700 text-white text-xs font-semibold shadow-xs transition-all flex items-center gap-1.5 mx-auto cursor-pointer"
-                    >
-                      <span>Ir para Segunda-feira ({inspectedData.nextBusinessDayFormatted})</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {inspectedData.rituals.length === 0 ? (
-                    <div className="text-center py-12 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl text-xs text-slate-400">
-                      Nenhum rito corporativo marcado para este dia.
-                    </div>
-                  ) : (
-                    <div className="space-y-4 relative before:absolute before:inset-0 before:left-5 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-800">
-                      {inspectedData.rituals.map(rit => {
-                        const colors = getRoleColor(rit.roleId);
-                        const isCouncil = rit.type === 'board_council' || rit.title.toLowerCase().includes('conselho');
-                        const ritualChecks = checkedPautaItems[rit.id] || {};
-
-                        return (
-                          <div key={rit.id} className="relative pl-12">
-                            {/* Glowing Timeline Node */}
-                            <div className="absolute left-3.5 top-3 w-3.5 h-3.5 rounded-full bg-white dark:bg-slate-900 border-2 border-atlas-500 shadow-sm" />
-
-                            <div className="p-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80 shadow-xs space-y-4 hover:border-slate-300 transition-all">
-                              
-                              {/* Header */}
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                                    <Clock className="w-4 h-4 text-atlas-500" />
-                                    {rit.timeSlot}
-                                  </span>
-                                  <span className="text-[11px] font-mono text-slate-400">
-                                    ({rit.durationMinutes} min)
-                                  </span>
-                                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${colors.bg} ${colors.text} ${colors.border}`}>
-                                    {rit.code || 'RIT'}
-                                  </span>
-                                  {isCouncil && (
-                                    <span className="text-[10px] font-mono px-2 py-0.5 rounded font-bold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
-                                      <Landmark className="w-3 h-3" />
-                                      Conselho
-                                    </span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedRitualForModal(rit)}
-                                  className="text-xs font-semibold text-atlas-600 dark:text-atlas-400 hover:underline flex items-center gap-1 cursor-pointer self-start sm:self-auto"
-                                >
-                                  <span>Inspecionar Pauta Completa</span>
-                                  <Maximize2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                              {/* Title */}
-                              <div>
-                                <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                                  {rit.title}
-                                </h4>
-                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {formatRitualFrequency(rit)} • Rito obrigatório de cadência executiva
-                                </p>
-                              </div>
-
-                              {/* Interactive Pauta Checklist Preview */}
-                              {rit.agendaItems && rit.agendaItems.length > 0 && (
-                                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                                  <span className="text-[10px] font-mono uppercase font-bold text-slate-400 tracking-wider block">
-                                    Pauta Deliberativa ({rit.agendaItems.length} tópicos):
-                                  </span>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                    {rit.agendaItems.map((item, idx) => {
-                                      const isChecked = !!ritualChecks[idx];
-                                      return (
-                                        <div
-                                          key={idx}
-                                          onClick={() => togglePautaItem(rit.id, idx)}
-                                          className={`p-2.5 rounded-xl border text-xs flex items-start gap-2.5 transition-all cursor-pointer ${
-                                            isChecked 
-                                              ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 line-through opacity-75' 
-                                              : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                                          }`}
-                                        >
-                                          <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 mt-0.5 border ${
-                                            isChecked ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 dark:border-slate-600'
-                                          }`}>
-                                            {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
-                                          </div>
-                                          <span className="leading-snug">{item}</span>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Dispatch CTA */}
-                              <div className="pt-2 flex items-center justify-end">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectDate(inspectedDate);
-                                    onGoToDispatch();
-                                  }}
-                                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <span>Despachar este Rito</span>
-                                  <ArrowRight className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-            </div>
-          )}
-
-          {/* Legend Strip */}
-          <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
-            <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-              <Building2 className="w-3.5 h-3.5 text-atlas-500" />
-              <span>Cadeiras & Diretorias:</span>
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {roles.map(r => {
-                const colors = getRoleColor(r.id);
                 return (
-                  <div key={r.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/60 dark:border-slate-800">
-                    <span className={`w-2 h-2 rounded-full ${colors.dot}`} />
-                    <span className="font-mono text-[11px] font-bold text-slate-800 dark:text-slate-200">
-                      {r.code || 'CAD'}:
-                    </span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {r.title}
-                    </span>
-                  </div>
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => handleOpenItemModal(entry)}
+                    className="w-full text-left px-4 sm:px-6 py-3.5 hover:bg-slate-50/90 dark:hover:bg-slate-900/60 transition-colors flex items-center justify-between gap-4 group cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3.5 sm:gap-5 min-w-0 flex-1">
+                      {/* Coluna de Horário */}
+                      <div className="w-[105px] sm:w-[118px] shrink-0 font-mono text-xs sm:text-[13px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                        {entry.timeLabel}
+                      </div>
+
+                      {/* Indicador sutil de cor */}
+                      <span className={`w-1 h-8 rounded-full shrink-0 ${accent.bar}`} />
+
+                      {/* Título e Resumo Limpo */}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-white truncate group-hover:text-atlas-600 dark:group-hover:text-atlas-400 transition-colors">
+                            {entry.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {roleFilter === 'all' && entry.kind !== 'google' && (
+                            <>
+                              <span className="font-mono text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
+                                {entry.roleTitle}
+                              </span>
+                              <span className="text-slate-300 dark:text-slate-700">•</span>
+                            </>
+                          )}
+                          <span className="truncate">{entry.subtitle}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Tag discreta + Seta para abrir detalhes */}
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className={`hidden sm:inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                          entry.kind === 'ritual' && entry.isCouncil
+                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                            : entry.kind === 'ritual'
+                            ? accent.badge
+                            : entry.kind === 'google'
+                            ? accent.badge
+                            : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700'
+                        }`}
+                      >
+                        {entry.kind === 'ritual'
+                          ? entry.isCouncil
+                            ? 'Conselho'
+                            : 'Rito'
+                          : entry.kind === 'google'
+                          ? 'Google'
+                          : entry.code}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-slate-600 dark:group-hover:text-slate-300 transition-colors" />
+                    </div>
+                  </button>
                 );
               })}
             </div>
-          </div>
-
+          )}
         </div>
-
-        {/* --------------------------------------------------------------------- */}
-        {/* 4. SIDEBAR INSPECTOR PANEL (Sticky Right Column) */}
-        {/* --------------------------------------------------------------------- */}
-        <div className="lg:col-span-4 xl:col-span-3 space-y-4">
-          
-          <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs sticky top-4 space-y-4">
-            
-            {/* Header of Inspector */}
-            <div className="pb-3 border-b border-slate-100 dark:border-slate-800 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-atlas-50 dark:bg-atlas-950/80 text-atlas-700 dark:text-atlas-300 border border-atlas-200/80 dark:border-atlas-800">
-                  Data Selecionada
-                </span>
-                {inspectedData.isWeekendDay ? (
-                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800">
-                    Fim de Semana
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800">
-                    Dia Útil
-                  </span>
-                )}
-              </div>
-
-              <div>
-                <h3 className="text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight">
-                  {inspectedData.dateFormatted}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  {inspectedData.fullDateDisplay}
-                </p>
-              </div>
-            </div>
-
-            {/* Quick Metrics Cards */}
-            <div className="grid grid-cols-3 gap-2">
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-center">
-                <span className="text-[9px] font-mono uppercase font-bold text-slate-400 block mb-0.5">
-                  Ritos
-                </span>
-                <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                  {inspectedData.rituals.length}
-                </span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-center">
-                <span className="text-[9px] font-mono uppercase font-bold text-slate-400 block mb-0.5">
-                  Entregas
-                </span>
-                <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                  {inspectedData.blocks.length}
-                </span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-center">
-                <span className="text-[9px] font-mono uppercase font-bold text-slate-400 block mb-0.5">
-                  Pauta
-                </span>
-                <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                  {inspectedData.totalTopics}
-                </span>
-              </div>
-            </div>
-
-            {/* Quick Actions to jump to Dispatch or Timeline */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectDate(inspectedDate);
-                  onGoToDispatch();
-                }}
-                className="px-3 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-bold hover:bg-slate-800 dark:hover:bg-slate-100 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
-                title="Abrir Mesa de Despacho com esta data"
-              >
-                <span>Despachar</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectDate(inspectedDate);
-                  onGoToTimeline();
-                }}
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                title="Abrir Linha do Tempo com esta data"
-              >
-                <span>Timeline</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Details Section */}
-            <div className="space-y-4 max-h-[460px] overflow-y-auto pr-1">
-              
-              {/* Weekend State Presentation */}
-              {inspectedData.isWeekendDay ? (
-                <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 text-center space-y-3">
-                  <div className="w-10 h-10 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto shadow-2xs">
-                    <Coffee className="w-5 h-5" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      Fim de Semana Livre
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Não há ritos de governança ou entregas operacionais obrigatórias aos fins de semana.
-                    </p>
-                  </div>
-                  {inspectedData.nextBusinessDayStr && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectedDate(inspectedData.nextBusinessDayStr!);
-                        onSelectDate(inspectedData.nextBusinessDayStr!);
-                      }}
-                      className="w-full py-2 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:border-slate-300 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-                    >
-                      <span>Ir para Segunda-feira ({inspectedData.nextBusinessDayFormatted})</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {/* Rituals of the Inspected Day */}
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-2 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-atlas-500" />
-                        Ritos Executivos
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold text-slate-400">
-                        {inspectedData.rituals.length}
-                      </span>
-                    </h4>
-                    
-                    {inspectedData.rituals.length > 0 ? (
-                      <div className="space-y-2">
-                        {inspectedData.rituals.map(rit => {
-                          const colors = getRoleColor(rit.roleId);
-                          const isCouncil = rit.type === 'board_council' || rit.title.toLowerCase().includes('conselho');
-                          return (
-                            <div 
-                              key={rit.id} 
-                              onClick={() => setSelectedRitualForModal(rit)}
-                              className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 text-xs space-y-1.5 shadow-2xs hover:border-slate-400 dark:hover:border-slate-700 transition-all cursor-pointer group"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-mono font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                                  {isCouncil ? <Landmark className="w-3.5 h-3.5 text-amber-500" /> : <Clock className="w-3.5 h-3.5 text-slate-400" />}
-                                  {rit.timeSlot}
-                                </span>
-                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold border ${colors.bg} ${colors.text} ${colors.border}`}>
-                                  {rit.code || 'RIT'}
-                                </span>
-                              </div>
-
-                              <h5 className="font-bold text-slate-900 dark:text-white text-xs leading-snug group-hover:text-atlas-600 dark:group-hover:text-atlas-400 transition-colors">
-                                {rit.title}
-                              </h5>
-
-                              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>{rit.agendaItems.length} tópicos na pauta</span>
-                                <span className="text-atlas-600 dark:text-atlas-400 text-[10px] font-semibold flex items-center gap-0.5">
-                                  Ver pauta <ArrowRight className="w-2.5 h-2.5" />
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="text-center py-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-400">
-                        Nenhum rito executivo agendado para esta data.
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Deliverables / POPs of the Inspected Day */}
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-2 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-blue-500" />
-                        Entregas POPs
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold text-slate-400">
-                        {inspectedData.blocks.length}
-                      </span>
-                    </h4>
-
-                    {inspectedData.blocks.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {inspectedData.blocks.slice(0, 10).map((b: any) => (
-                          <div 
-                            key={b.id} 
-                            onClick={() => {
-                              if (b.isGoogleCalendar && b.htmlLink) {
-                                window.open(b.htmlLink, '_blank');
-                              } else {
-                                setSelectedBlockForModal(b);
-                              }
-                            }}
-                            className={`p-2 rounded-lg border text-xs shadow-2xs transition-all cursor-pointer ${
-                              b.isGoogleCalendar 
-                                ? 'border-blue-300 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/40 hover:border-blue-400' 
-                                : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mb-0.5">
-                              <span className={`font-semibold ${b.isGoogleCalendar ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-300'}`}>
-                                {b.code || 'POP'}
-                              </span>
-                              <span>{b.timeWindow}</span>
-                            </div>
-                            <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                              {b.title}
-                            </p>
-                          </div>
-                        ))}
-                        {inspectedData.blocks.length > 10 && (
-                          <p className="text-[11px] text-slate-400 font-mono text-center pt-1">
-                            +{inspectedData.blocks.length - 10} outras entregas cadastradas
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="text-center py-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-400">
-                        Sem entregas operacionais para a data.
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-            </div>
-
-          </div>
-
-        </div>
-
-      </div>
+      )}
 
       {/* ========================================================================= */}
-      {/* 5. INTERACTIVE RITUAL DETAIL MODAL (Glassmorphic Popover) */}
+      {/* 2. VISÃO SEMANAL (HABILITADA APENAS PARA CADEIRA ÚNICA)                   */}
+      {/* ========================================================================= */}
+      {viewMode === 'week' && (
+        <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-2xs overflow-x-auto">
+          <div className="grid grid-cols-7 gap-2.5 min-w-[860px]">
+            {weekSchedule.map((wDay) => {
+              const isSelected = wDay.dateStr === inspectedDate;
+              const isToday = wDay.dateStr === todayIso;
+
+              return (
+                <div
+                  key={wDay.dateStr}
+                  className={`rounded-xl border p-2.5 flex flex-col min-h-[320px] transition-colors ${
+                    isSelected
+                      ? 'border-atlas-500 bg-atlas-50/20 dark:bg-atlas-950/20'
+                      : wDay.isWeekendDay
+                      ? 'border-slate-200/60 dark:border-slate-800/60 bg-slate-50/40 dark:bg-slate-900/20'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0f172a]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyDate(wDay.dateStr);
+                      setViewMode('day');
+                    }}
+                    className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800 text-left cursor-pointer hover:opacity-80"
+                    title="Abrir agenda deste dia"
+                  >
+                    <div>
+                      <span className="text-[10px] font-mono uppercase font-semibold text-slate-400 block">
+                        {wDay.dayName}
+                      </span>
+                      <span
+                        className={`text-sm font-bold font-mono ${
+                          isToday
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {String(wDay.dayNumber).padStart(2, '0')}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {wDay.items.length > 0 ? `${wDay.items.length}` : '—'}
+                    </span>
+                  </button>
+
+                  <div className="space-y-1.5 flex-1">
+                    {wDay.items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleOpenItemModal(item)}
+                        className={`w-full text-left p-2 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                          item.kind === 'ritual'
+                            ? 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/70 text-slate-900 dark:text-slate-100 hover:border-emerald-400'
+                            : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200/70 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          {item.sortTime}
+                        </div>
+                        <div className="font-medium leading-snug line-clamp-2 mt-0.5">
+                          {item.title}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 3. VISÃO MENSAL (HABILITADA APENAS PARA CADEIRA ÚNICA)                    */}
+      {/* ========================================================================= */}
+      {viewMode === 'month' && (
+        <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="grid grid-cols-7 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400 py-2.5 uppercase tracking-wider">
+            <span>Dom</span>
+            <span>Seg</span>
+            <span>Ter</span>
+            <span>Qua</span>
+            <span>Qui</span>
+            <span>Sex</span>
+            <span>Sáb</span>
+          </div>
+
+          <div className="grid grid-cols-7 divide-x divide-y divide-slate-100 dark:divide-slate-800/80">
+            {monthGrid.map((cell, idx) => {
+              if (!cell.dayNumber || !cell.dateStr) {
+                return (
+                  <div
+                    key={`empty-${idx}`}
+                    className="min-h-[110px] bg-slate-50/30 dark:bg-slate-900/10"
+                  />
+                );
+              }
+
+              const dateStr = cell.dateStr;
+              const isSelected = dateStr === inspectedDate;
+              const isToday = dateStr === todayIso;
+
+              return (
+                <div
+                  key={dateStr}
+                  onClick={() => {
+                    applyDate(dateStr);
+                    setViewMode('day');
+                  }}
+                  className={`min-h-[110px] p-2 flex flex-col justify-between transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-atlas-50/40 dark:bg-atlas-950/30'
+                      : cell.isWeekendDay
+                      ? 'bg-slate-50/40 dark:bg-slate-900/20 text-slate-400'
+                      : 'bg-white dark:bg-[#0f172a] hover:bg-slate-50/80 dark:hover:bg-slate-900/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span
+                      className={`font-mono text-xs font-semibold px-1.5 py-0.5 rounded ${
+                        isToday
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : isSelected
+                          ? 'bg-atlas-600 text-white'
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {cell.dayNumber}
+                    </span>
+                    {cell.items.length > 0 && (
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {cell.items.length} ativ.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    {cell.items.slice(0, 3).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenItemModal(item);
+                        }}
+                        className="w-full text-left text-[10px] px-1.5 py-0.5 rounded truncate bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                        title={`${item.sortTime} • ${item.title}`}
+                      >
+                        <span className="font-mono font-semibold mr-1">{item.sortTime}</span>
+                        <span>{item.title}</span>
+                      </button>
+                    ))}
+                    {cell.items.length > 3 && (
+                      <div className="text-[10px] font-mono text-slate-400 pl-1">
+                        +{cell.items.length - 3} mais
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL DE DETALHES: RITO EXECUTIVO / CONSELHO                              */}
       {/* ========================================================================= */}
       {selectedRitualForModal && (
-        <div 
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setSelectedRitualForModal(null)}
         >
-          <div 
-            className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200 relative overflow-hidden"
+          <div
+            className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Top Accent Line */}
-            <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-atlas-500 via-blue-500 to-indigo-500" />
-
-            {/* Header */}
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-atlas-50 dark:bg-atlas-950 text-atlas-700 dark:text-atlas-300 border border-atlas-200 dark:border-atlas-800">
-                    {selectedRitualForModal.code || 'RIT-01'}
+                  <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                    {selectedRitualForModal.code || 'RITO'}
                   </span>
-                  {selectedRitualForModal.type === 'board_council' ? (
-                    <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center gap-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {roleMap.get(selectedRitualForModal.roleId)?.title || 'Diretoria'}
+                  </span>
+                  {selectedRitualForModal.type === 'board_council' && (
+                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
                       <Landmark className="w-3 h-3" />
-                      Sessão de Conselho
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 flex items-center gap-1">
-                      <Clock className="w-3 h-3" />
-                      Cadência Operacional
+                      Conselho
                     </span>
                   )}
                 </div>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white leading-tight mt-1">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
                   {selectedRitualForModal.title}
                 </h3>
               </div>
@@ -1844,62 +1287,61 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedRitualForModal(null)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Meta Tags Grid */}
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center gap-2.5">
-                <Clock className="w-4 h-4 text-atlas-500 shrink-0" />
-                <div>
-                  <span className="text-[10px] font-mono uppercase text-slate-400 block">Horário & Duração</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
-                    {selectedRitualForModal.timeSlot} ({selectedRitualForModal.durationMinutes} min)
-                  </span>
-                </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  Horário Programado
+                </span>
+                <span className="font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                  {selectedRitualForModal.timeSlot} –{' '}
+                  {addMinutesToTime(
+                    selectedRitualForModal.timeSlot,
+                    selectedRitualForModal.durationMinutes
+                  )}{' '}
+                  ({selectedRitualForModal.durationMinutes} min)
+                </span>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center gap-2.5">
-                <CalendarCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                <div>
-                  <span className="text-[10px] font-mono uppercase text-slate-400 block">Frequência</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
-                    {formatRitualFrequency(selectedRitualForModal)}
-                  </span>
-                </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  Periodicidade
+                </span>
+                <span className="font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                  {formatRitualFrequency(selectedRitualForModal)}
+                </span>
               </div>
             </div>
 
-            {/* Agenda Items Checklist */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-mono uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">
-                  Pauta Deliberativa ({selectedRitualForModal.agendaItems?.length || 0} tópicos)
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  Clique para marcar como visto
-                </span>
-              </div>
-
-              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {selectedRitualForModal.agendaItems && selectedRitualForModal.agendaItems.map((item, idx) => {
-                  const isChecked = !!(checkedPautaItems[selectedRitualForModal.id]?.[idx]);
+              <span className="text-[11px] font-mono uppercase font-semibold text-slate-500 dark:text-slate-400 block">
+                Pauta Deliberativa ({selectedRitualForModal.agendaItems?.length || 0})
+              </span>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                {(selectedRitualForModal.agendaItems || []).map((item, idx) => {
+                  const isChecked = Boolean(checkedPautaItems[selectedRitualForModal.id]?.[idx]);
                   return (
                     <div
                       key={idx}
                       onClick={() => togglePautaItem(selectedRitualForModal.id, idx)}
-                      className={`p-2.5 rounded-xl border text-xs flex items-start gap-2.5 transition-all cursor-pointer ${
-                        isChecked 
-                          ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 line-through opacity-75' 
+                      className={`p-2.5 rounded-xl border text-xs flex items-start gap-2.5 transition-colors cursor-pointer ${
+                        isChecked
+                          ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 line-through opacity-75'
                           : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 mt-0.5 border ${
-                        isChecked ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 dark:border-slate-600'
-                      }`}>
+                      <div
+                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 mt-0.5 border ${
+                          isChecked
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600'
+                        }`}
+                      >
                         {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
                       </div>
                       <span className="leading-snug">{item}</span>
@@ -1909,91 +1351,212 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
             </div>
 
-            {/* Actions */}
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2.5">
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedRitualForModal(null)}
+                className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
               <button
                 type="button"
                 onClick={() => {
+                  onSelectRole(selectedRitualForModal.roleId);
                   onSelectDate(inspectedDate);
                   setSelectedRitualForModal(null);
                   onGoToDispatch();
                 }}
-                className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Despachar este Rito</span>
+                <span>Abrir na Mesa de Despacho</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectDate(inspectedDate);
-                  setSelectedRitualForModal(null);
-                  onGoToTimeline();
-                }}
-                className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <span>Ver na Linha do Tempo</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
             </div>
-
           </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* 6. INTERACTIVE POP BLOCK DETAIL MODAL */}
+      {/* MODAL DE DETALHES: ROTINA OPERACIONAL (POP)                               */}
       {/* ========================================================================= */}
       {selectedBlockForModal && (
-        <div 
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setSelectedBlockForModal(null)}
         >
-          <div 
-            className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-200 relative overflow-hidden"
+          <div
+            className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                  {selectedBlockForModal.code || 'POP'}
-                </span>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-1 leading-tight">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                    {selectedBlockForModal.code || 'POP'}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {roleMap.get(selectedBlockForModal.roleId)?.title || 'Cadeira'}
+                  </span>
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
                   {selectedBlockForModal.title}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedBlockForModal(null)}
-                className="p-1 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                <span className="font-mono text-slate-400">Janela de Horário:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedBlockForModal.timeWindow}</span>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  Janela de Horário
+                </span>
+                <span className="font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                  {selectedBlockForModal.timeWindow}
+                </span>
               </div>
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                <span className="font-mono text-slate-400">Periodicidade:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedBlockForModal.frequency}</span>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  Periodicidade
+                </span>
+                <span className="font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                  {formatBlockFrequency(selectedBlockForModal).label}
+                </span>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSelectedBlockForModal(null)}
-              className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
-            >
-              Fechar
-            </button>
+            {selectedBlockForModal.deliverable && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                <span className="text-[10px] font-mono uppercase font-semibold text-slate-400 flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-atlas-500" />
+                  Entregável Esperado
+                </span>
+                <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                  {selectedBlockForModal.deliverable}
+                </p>
+              </div>
+            )}
+
+            {selectedBlockForModal.sopMarkdown && (
+              <div className="space-y-1.5">
+                <span className="text-[10px] font-mono uppercase font-semibold text-slate-400 block">
+                  Resumo do Procedimento (POP)
+                </span>
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                  {selectedBlockForModal.sopMarkdown}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedBlockForModal(null)}
+                className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectRole(selectedBlockForModal.roleId);
+                  onSelectDate(inspectedDate);
+                  setSelectedBlockForModal(null);
+                  onGoToTimeline();
+                }}
+                className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Ver na Cadência Diária</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
+      {/* ========================================================================= */}
+      {/* MODAL DE DETALHES: COMPROMISSO EXTERNO GOOGLE AGENDA                      */}
+      {/* ========================================================================= */}
+      {selectedGoogleForModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedGoogleForModal(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                  Google Agenda
+                </span>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-1 leading-snug">
+                  {selectedGoogleForModal.summary}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedGoogleForModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs flex items-center gap-2">
+              <Clock className="w-4 h-4 text-sky-500 shrink-0" />
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {selectedGoogleForModal.startTime} – {selectedGoogleForModal.endTime}
+              </span>
+            </div>
+
+            {(selectedGoogleForModal.location || selectedGoogleForModal.description) && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+                {selectedGoogleForModal.location && (
+                  <p>
+                    <strong className="text-slate-800 dark:text-slate-200">Local:</strong>{' '}
+                    {selectedGoogleForModal.location}
+                  </p>
+                )}
+                {selectedGoogleForModal.description && (
+                  <p className="whitespace-pre-line leading-relaxed">
+                    {selectedGoogleForModal.description}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedGoogleForModal(null)}
+                className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
+              {selectedGoogleForModal.htmlLink && (
+                <a
+                  href={selectedGoogleForModal.htmlLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5"
+                >
+                  <span>Abrir no Google Agenda</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
