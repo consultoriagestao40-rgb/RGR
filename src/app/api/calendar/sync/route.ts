@@ -72,12 +72,26 @@ export async function POST(request: NextRequest) {
     }
 
     // 1. Busca cadeiras atribuídas ao usuário
+    // REGRA DE GOVERNANÇA: Se for admin/CEO ou acesso global, a agenda pessoal do Google recebe a cadeira da Diretoria/CEO
+    // e os ritos de comitê/conselho executivos. Não deve poluir com dezenas de POPs operacionais de outras cadeiras de ponta.
     const allRoles: OperationalRole[] = await getRoles();
     const allowedRoleIds: string[] = targetUser.allowedRoleIds || [];
     const isGlobal = targetUser.roleType === 'admin' || allowedRoleIds.includes('*');
-    const userRoles: OperationalRole[] = isGlobal 
-      ? allRoles 
-      : allRoles.filter((r: OperationalRole) => allowedRoleIds.includes(r.id));
+    
+    let userRoles: OperationalRole[] = [];
+    if (isGlobal) {
+      // Para admin/CEO, prioriza cadeiras de Direção/Executiva ou defaultRoleId
+      const dirRoles = allRoles.filter(r => 
+        r.id === targetUser.defaultRoleId ||
+        r.code?.includes('DIR') || 
+        r.code?.includes('CEO') || 
+        r.title.toLowerCase().includes('diretoria') ||
+        r.title.toLowerCase().includes('presid')
+      );
+      userRoles = dirRoles.length > 0 ? dirRoles : (targetUser.defaultRoleId ? allRoles.filter(r => r.id === targetUser.defaultRoleId) : allRoles.slice(0, 1));
+    } else {
+      userRoles = allRoles.filter((r: OperationalRole) => allowedRoleIds.includes(r.id));
+    }
 
     const userRoleIds: string[] = userRoles.map((r: OperationalRole) => r.id);
 
@@ -87,13 +101,33 @@ export async function POST(request: NextRequest) {
       getAllRituals()
     ]);
 
-    const scheduledBlocks = allBlocks.filter((b: RoutineBlock) => 
-      userRoleIds.includes(b.roleId) && isBlockScheduledForDate(b, targetDate)
-    );
+    // Ritos: ritos da própria cadeira do usuário OU sessões de conselho/diretoria onde o executivo despacha
+    const scheduledRituals = allRituals.filter((r: DailyRitual) => {
+      const isMyRole = userRoleIds.includes(r.roleId);
+      const isCeoDispatch = isGlobal && (
+        r.type === 'board_council' ||
+        r.title.toLowerCase().includes('conselho') ||
+        r.title.toLowerCase().includes('diretoria') ||
+        r.title.toLowerCase().includes('comitê') ||
+        r.title.toLowerCase().includes('mesa de despacho')
+      );
+      return (isMyRole || isCeoDispatch) && isRitualScheduledForDate(r, targetDate);
+    });
 
-    const scheduledRituals = allRituals.filter((r: DailyRitual) => 
-      userRoleIds.includes(r.roleId) && isRitualScheduledForDate(r, targetDate)
-    );
+    // Blocos de rotina: apenas da cadeira do próprio usuário (ex: CEO)
+    // REGRA DE GOVERNANÇA: Se já existir um Rito agendado no mesmo horário ou com o mesmo objetivo,
+    // não duplicamos criando o bloco de rotina no Google Calendar
+    const ritualTimeSlots: string[] = scheduledRituals.map(r => r.timeSlot);
+    const scheduledBlocks = allBlocks.filter((b: RoutineBlock) => {
+      if (!userRoleIds.includes(b.roleId) || !isBlockScheduledForDate(b, targetDate)) {
+        return false;
+      }
+      const startTime = b.timeWindow ? b.timeWindow.split('-')[0].trim() : '';
+      if (ritualTimeSlots.indexOf(startTime) !== -1) {
+        return false;
+      }
+      return true;
+    });
 
     // 3. Busca eventos existentes no Google Calendar para o dia alvo (para evitar duplicatas)
     const timeMin = `${targetDate}T00:00:00Z`;
@@ -108,6 +142,43 @@ export async function POST(request: NextRequest) {
 
     const existingEventsData = await existingEventsRes.json();
     const existingEvents = existingEventsData.items || [];
+
+    // LIMPEZA AUTOMÁTICA DE EVENTOS DE OUTRAS CADEIRAS NÃO AUTORIZADAS / OBSOLETAS
+    const validBlockIds: string[] = scheduledBlocks.map(b => b.id);
+    const validRitualIds: string[] = scheduledRituals.map(r => r.id);
+
+    for (let i = 0; i < existingEvents.length; i++) {
+      const evt = existingEvents[i];
+      const desc = evt.description || '';
+      const isRgr = desc.indexOf('[rgr_meta:') !== -1 || (evt.summary && (evt.summary.indexOf('📋') === 0 || evt.summary.indexOf('🏛️') === 0));
+      
+      if (isRgr) {
+        let isMine = false;
+        for (let b = 0; b < validBlockIds.length; b++) {
+          if (desc.indexOf(`block_id:${validBlockIds[b]}`) !== -1) {
+            isMine = true;
+            break;
+          }
+        }
+        for (let r = 0; r < validRitualIds.length; r++) {
+          if (desc.indexOf(`ritual_id:${validRitualIds[r]}`) !== -1) {
+            isMine = true;
+            break;
+          }
+        }
+
+        if (!isMine) {
+          try {
+            await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${evt.id}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${accessToken}` }
+            });
+          } catch (e) {
+            console.error('Erro ao deletar evento obsoleto:', e);
+          }
+        }
+      }
+    }
 
     let createdCount = 0;
     let updatedCount = 0;

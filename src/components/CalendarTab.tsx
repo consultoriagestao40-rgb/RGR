@@ -151,8 +151,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       setIsSyncingGoogle(false);
     }
   };
-  // View Modes: 'month' (Interactive Month Grid), 'week' (Weekly Timetable), 'day' (Executive Day Feed)
-  const [viewMode, setViewMode] = useState<'month' | 'week' | 'day'>('month');
+  // View Modes: 'day' (Executive Agenda Dia a Dia - Default), 'week' (Grade Semanal), 'month' (Grade Mensal)
+  const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>('day');
   
   // Navigation state (year/month cursor)
   const [currentYear, setCurrentYear] = useState<number>(() => {
@@ -194,8 +194,65 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     return () => { isMounted = false; };
   }, [currentUser?.id, currentUser?.googleConnectedEmail, inspectedDate, selectedDate]);
 
+  // Filtra as cadeiras permitidas para o usuário logado
+  const isGlobalUser = !currentUser || currentUser.roleType === 'admin' || (currentUser.allowedRoleIds && currentUser.allowedRoleIds.includes('*'));
+  const userAllowedRoles = useMemo(() => {
+    if (isGlobalUser) return roles;
+    const allowed = currentUser.allowedRoleIds || [];
+    const filtered = roles.filter(r => allowed.includes(r.id));
+    return filtered.length > 0 ? filtered : roles;
+  }, [roles, currentUser, isGlobalUser]);
+
+  // Se o usuário tiver acesso a apenas 1 cadeira, fixa o filtro nela; se tiver múltiplas e for global, pode ver "all"
+  const singleRestrictedRole = !isGlobalUser && userAllowedRoles.length === 1 ? userAllowedRoles[0].id : null;
+
   // Filters & Search
-  const [roleFilter, setRoleFilter] = useState<string>('all'); // 'all' or roleId
+  const [roleFilter, setRoleFilter] = useState<string>(() => {
+    if (singleRestrictedRole) return singleRestrictedRole;
+    return 'all';
+  });
+
+  // Garante que roleFilter respeita as permissões caso o usuário mude
+  React.useEffect(() => {
+    if (singleRestrictedRole && roleFilter !== singleRestrictedRole) {
+      setRoleFilter(singleRestrictedRole);
+    } else if (!isGlobalUser && roleFilter !== 'all' && !userAllowedRoles.some(r => r.id === roleFilter)) {
+      setRoleFilter(userAllowedRoles[0]?.id || 'all');
+    }
+  }, [singleRestrictedRole, isGlobalUser, userAllowedRoles, roleFilter]);
+
+  // Se o usuário selecionar "all", força a visão para 'day' (Agenda), pois 'week' e 'month' exigem cadeira única
+  React.useEffect(() => {
+    if (roleFilter === 'all' && viewMode !== 'day') {
+      setViewMode('day');
+    }
+  }, [roleFilter, viewMode]);
+
+  // Auto-sincronização proativa com o Google Agenda quando o usuário possui conta conectada
+  React.useEffect(() => {
+    if (!currentUser || !currentUser.googleConnectedEmail) return;
+    const syncDate = inspectedDate || selectedDate;
+    if (!syncDate) return;
+
+    // Dispara a sincronização em segundo plano para manter a agenda do Google sempre em dia
+    fetch('/api/calendar/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: currentUser.id,
+        date: syncDate
+      })
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.stats) {
+          // Mantém sincronizado silenciosamente
+        }
+      })
+      .catch(err => {
+        console.error('Auto-sync Google Calendar silencioso:', err);
+      });
+  }, [currentUser?.id, currentUser?.googleConnectedEmail, inspectedDate, selectedDate]);
   const [typeFilter, setTypeFilter] = useState<'all' | 'rituals' | 'blocks'>('all');
   const [frequencyFilter, setFrequencyFilter] = useState<'all' | 'daily' | 'weekly' | 'monthly'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -564,48 +621,24 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 Governança RGR • Cadência Executiva
               </span>
               <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-                {viewMode === 'month' && '📅 Visão Mensal Consolidada'}
+                {viewMode === 'day' && '⚡ Visão de Agenda Dia a Dia'}
                 {viewMode === 'week' && '📆 Grade Semanal com Horários'}
-                {viewMode === 'day' && '⚡ Pauta & Cadência do Dia'}
+                {viewMode === 'month' && '📅 Visão Mensal Consolidada'}
               </span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-              Agenda de Ritos & Calendário Operacional
+              Agenda & Cadência de Ritos
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-2xl">
-              Consolidação interativa de <strong>Ritos de Despacho</strong>, <strong>Sessões de Conselho & Comitês</strong> e <strong>Entregas Operacionais (POPs)</strong>.
+              Visão executiva diária de <strong>Ritos de Despacho</strong>, <strong>Sessões de Conselho</strong> e <strong>Entregas Operacionais (POPs)</strong>.
             </p>
           </div>
 
           {/* Controls: View Switcher & Month Navigation */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
-            {/* View Mode Segmented Control */}
+            {/* View Mode Segmented Control: 1. Agenda (Dia), 2. Semanal, 3. Mensal */}
             <div className="flex items-center bg-slate-100/90 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs shadow-inner">
-              <button
-                type="button"
-                onClick={() => setViewMode('month')}
-                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                  viewMode === 'month'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02]'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <CalendarIcon className="w-3.5 h-3.5" />
-                <span>Mês</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('week')}
-                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                  viewMode === 'week'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02]'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>Semana</span>
-              </button>
               <button
                 type="button"
                 onClick={() => setViewMode('day')}
@@ -614,9 +647,48 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02]'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
+                title="Visão principal: Agenda dia a dia"
               >
                 <Zap className="w-3.5 h-3.5 text-amber-500" />
-                <span>Dia</span>
+                <span>Agenda</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={roleFilter === 'all'}
+                onClick={() => {
+                  if (roleFilter !== 'all') setViewMode('week');
+                }}
+                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center gap-1.5 ${
+                  roleFilter === 'all'
+                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
+                    : viewMode === 'week'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02] cursor-pointer'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
+                }`}
+                title={roleFilter === 'all' ? 'Selecione uma cadeira única para abrir a visão semanal' : 'Grade Semanal da cadeira selecionada'}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Semanal</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={roleFilter === 'all'}
+                onClick={() => {
+                  if (roleFilter !== 'all') setViewMode('month');
+                }}
+                className={`px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center gap-1.5 ${
+                  roleFilter === 'all'
+                    ? 'opacity-40 cursor-not-allowed text-slate-400 dark:text-slate-600'
+                    : viewMode === 'month'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold scale-[1.02] cursor-pointer'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer'
+                }`}
+                title={roleFilter === 'all' ? 'Selecione uma cadeira única para abrir a visão mensal' : 'Grade Mensal da cadeira selecionada'}
+              >
+                <CalendarIcon className="w-3.5 h-3.5" />
+                <span>Mensal</span>
               </button>
             </div>
 
@@ -787,12 +859,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             <select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
-              className="bg-transparent font-semibold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer pr-1 text-xs"
+              disabled={userAllowedRoles.length <= 1}
+              className={`bg-transparent font-semibold text-slate-800 dark:text-slate-200 focus:outline-none pr-1 text-xs ${
+                userAllowedRoles.length <= 1 ? 'cursor-default' : 'cursor-pointer'
+              }`}
             >
-              <option value="all" className="dark:bg-slate-900">
-                Todas as Cadeiras ({roles.length} Diretorias)
-              </option>
-              {roles.map(r => (
+              {isGlobalUser && (
+                <option value="all" className="dark:bg-slate-900">
+                  Todas as Cadeiras ({roles.length} Diretorias)
+                </option>
+              )}
+              {userAllowedRoles.map(r => (
                 <option key={r.id} value={r.id} className="dark:bg-slate-900">
                   {r.code || 'CAD'} • {r.title}
                 </option>
@@ -1217,38 +1294,96 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           )}
 
           {/* --------------------------------------------------------------------- */}
-          {/* VIEW 3: EXECUTIVE DAY FEED / CADÊNCIA DO DIA */}
+          {/* VIEW 3: EXECUTIVE DAY FEED / VISÃO DE AGENDA DIA A DIA */}
           {/* --------------------------------------------------------------------- */}
           {viewMode === 'day' && (
             <div className="bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-6">
               
-              {/* Day Feed Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-3">
-                <div>
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-atlas-50 dark:bg-atlas-950 text-atlas-700 dark:text-atlas-300 border border-atlas-200 dark:border-atlas-800">
-                    Cadência Executiva do Dia
-                  </span>
-                  <h3 className="text-2xl font-black text-slate-900 dark:text-white font-mono mt-1">
-                    {inspectedData.fullDateDisplay}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {inspectedData.rituals.length} ritos deliberativos • {inspectedData.blocks.length} entregas de rotina
-                  </p>
+              {/* Day Feed Header with Weekdays Quick Navigation Strip */}
+              <div className="space-y-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                
+                {/* Executive Title & Dispatch Button */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-atlas-50 dark:bg-atlas-950 text-atlas-700 dark:text-atlas-300 border border-atlas-200 dark:border-atlas-800">
+                      Visão de Agenda Dia a Dia
+                    </span>
+                    <h3 className="text-2xl font-black text-slate-900 dark:text-white font-mono mt-1">
+                      {inspectedData.fullDateDisplay}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {inspectedData.rituals.length} ritos deliberativos • {inspectedData.blocks.length} entregas de rotina
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectDate(inspectedDate);
+                        onGoToDispatch();
+                      }}
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 font-semibold text-xs transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      <span>Despachar Agora</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectDate(inspectedDate);
-                      onGoToDispatch();
-                    }}
-                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 font-semibold text-xs transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
-                  >
-                    <span>Despachar Agora</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </button>
+                {/* Day-of-Week Navigation Buttons Strip (Seg, Ter, Qua, Qui, Sex, Sáb, Dom) */}
+                <div className="pt-2">
+                  <div className="text-[11px] font-mono uppercase font-bold text-slate-400 mb-2 flex items-center justify-between">
+                    <span>Navegar pelos Dias da Semana:</span>
+                    <span className="text-[10px] text-slate-400 lowercase">clique para alternar o dia</span>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+                    {weekDays.map((wDay) => {
+                      const isSelected = wDay.dateStr === inspectedDate;
+                      const isToday = wDay.dateStr === new Date().toISOString().split('T')[0];
+                      const totalItems = wDay.rituals.length + wDay.blocks.length;
+
+                      return (
+                        <button
+                          key={wDay.dateStr}
+                          type="button"
+                          onClick={() => {
+                            setInspectedDate(wDay.dateStr);
+                            onSelectDate(wDay.dateStr);
+                          }}
+                          className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-between min-h-[64px] ${
+                            isSelected
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border-slate-900 dark:border-white shadow-md scale-[1.03] z-10'
+                              : isToday
+                              ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-200'
+                              : wDay.isWeekendDay
+                              ? 'bg-slate-50/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 text-slate-400'
+                              : 'bg-slate-50 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 hover:bg-white'
+                          }`}
+                        >
+                          <span className={`text-[10px] font-bold uppercase tracking-wider ${
+                            isSelected ? 'text-white/80 dark:text-slate-900/80' : 'text-slate-400'
+                          }`}>
+                            {wDay.dayName.slice(0, 3)}
+                          </span>
+                          <span className="font-mono text-base font-black leading-none my-0.5">
+                            {wDay.dayNumber}
+                          </span>
+                          <span className={`text-[9px] font-mono px-1 rounded ${
+                            isSelected 
+                              ? 'bg-white/20 dark:bg-black/10 text-white dark:text-slate-900' 
+                              : totalItems > 0 
+                              ? 'text-slate-500 dark:text-slate-400' 
+                              : 'text-slate-300 dark:text-slate-600'
+                          }`}>
+                            {totalItems > 0 ? `${totalItems} itens` : '—'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
               </div>
 
               {/* Day Feed Timeline */}
