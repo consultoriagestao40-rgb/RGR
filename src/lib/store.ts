@@ -342,8 +342,9 @@ export async function getAllBlocks(): Promise<RoutineBlock[]> {
           deliverable: b.deliverable,
           sopMarkdown: b.sopMarkdown,
           frequency: b.frequency as any,
-          dayOfWeek: b.dayOfWeek || undefined,
-          dayOfMonth: b.dayOfMonth || undefined,
+          dayOfWeek: b.dayOfWeek ?? undefined,
+          dayOfMonth: b.dayOfMonth ?? undefined,
+          dayOfMonthEnd: b.dayOfMonthEnd ?? undefined,
           orderIndex: b.orderIndex,
           createdAt: b.createdAt.toISOString()
         }));
@@ -404,6 +405,7 @@ export async function getBlocksForRole(roleId: string, dateStr?: string): Promis
             frequency: b.frequency as any,
             dayOfWeek: b.dayOfWeek,
             dayOfMonth: b.dayOfMonth,
+            dayOfMonthEnd: b.dayOfMonthEnd,
             orderIndex: b.orderIndex,
             createdAt: b.createdAt.toISOString(),
             execution
@@ -446,7 +448,8 @@ export async function createRoutineBlock(data: Omit<RoutineBlock, 'id' | 'create
           sopMarkdown: data.sopMarkdown,
           frequency: (data.frequency as any) || 'daily',
           dayOfWeek: data.dayOfWeek !== undefined ? data.dayOfWeek : null,
-          dayOfMonth: data.dayOfMonth || null,
+          dayOfMonth: data.dayOfMonth ?? null,
+          dayOfMonthEnd: data.dayOfMonthEnd ?? null,
           orderIndex: data.orderIndex || 0
         }
       });
@@ -461,8 +464,9 @@ export async function createRoutineBlock(data: Omit<RoutineBlock, 'id' | 'create
         deliverable: created.deliverable,
         sopMarkdown: created.sopMarkdown,
         frequency: created.frequency as any,
-        dayOfWeek: created.dayOfWeek || undefined,
-        dayOfMonth: created.dayOfMonth || undefined,
+        dayOfWeek: created.dayOfWeek ?? undefined,
+        dayOfMonth: created.dayOfMonth ?? undefined,
+        dayOfMonthEnd: created.dayOfMonthEnd ?? undefined,
         orderIndex: created.orderIndex,
         createdAt: created.createdAt.toISOString()
       };
@@ -499,6 +503,7 @@ export async function updateRoutineBlock(id: string, data: Partial<RoutineBlock>
           frequency: data.frequency as any,
           dayOfWeek: data.dayOfWeek !== undefined ? data.dayOfWeek : undefined,
           dayOfMonth: data.dayOfMonth !== undefined ? data.dayOfMonth : undefined,
+          dayOfMonthEnd: data.dayOfMonthEnd !== undefined ? data.dayOfMonthEnd : undefined,
           orderIndex: data.orderIndex
         }
       });
@@ -513,8 +518,9 @@ export async function updateRoutineBlock(id: string, data: Partial<RoutineBlock>
         deliverable: updated.deliverable,
         sopMarkdown: updated.sopMarkdown,
         frequency: updated.frequency as any,
-        dayOfWeek: updated.dayOfWeek || undefined,
-        dayOfMonth: updated.dayOfMonth || undefined,
+        dayOfWeek: updated.dayOfWeek ?? undefined,
+        dayOfMonth: updated.dayOfMonth ?? undefined,
+        dayOfMonthEnd: updated.dayOfMonthEnd ?? undefined,
         orderIndex: updated.orderIndex,
         createdAt: updated.createdAt.toISOString()
       };
@@ -1346,8 +1352,8 @@ export async function resetToDefaultSeed(): Promise<void> {
       for (const block of initial.blocks) {
         await prisma.routineBlock.upsert({
           where: { id: block.id },
-          update: { roleId: block.roleId, code: block.code, version: block.version, homologatedBy: block.homologatedBy, timeWindow: block.timeWindow, title: block.title, deliverable: block.deliverable, sopMarkdown: block.sopMarkdown, frequency: block.frequency as any, orderIndex: block.orderIndex },
-          create: { id: block.id, roleId: block.roleId, code: block.code, version: block.version, homologatedBy: block.homologatedBy, timeWindow: block.timeWindow, title: block.title, deliverable: block.deliverable, sopMarkdown: block.sopMarkdown, frequency: block.frequency as any, orderIndex: block.orderIndex }
+          update: { roleId: block.roleId, code: block.code, version: block.version, homologatedBy: block.homologatedBy, timeWindow: block.timeWindow, title: block.title, deliverable: block.deliverable, sopMarkdown: block.sopMarkdown, frequency: block.frequency as any, dayOfWeek: block.dayOfWeek ?? null, dayOfMonth: block.dayOfMonth ?? null, dayOfMonthEnd: block.dayOfMonthEnd ?? null, orderIndex: block.orderIndex },
+          create: { id: block.id, roleId: block.roleId, code: block.code, version: block.version, homologatedBy: block.homologatedBy, timeWindow: block.timeWindow, title: block.title, deliverable: block.deliverable, sopMarkdown: block.sopMarkdown, frequency: block.frequency as any, dayOfWeek: block.dayOfWeek ?? null, dayOfMonth: block.dayOfMonth ?? null, dayOfMonthEnd: block.dayOfMonthEnd ?? null, orderIndex: block.orderIndex }
         });
       }
       for (const ritual of initial.rituals) {

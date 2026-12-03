@@ -76,8 +76,10 @@ export const RoleProfileTab: React.FC<RoleProfileTabProps> = ({
   const [blockDeliverable, setBlockDeliverable] = useState('');
   const [blockSopMarkdown, setBlockSopMarkdown] = useState('');
   const [blockFrequency, setBlockFrequency] = useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [blockMonthlyRule, setBlockMonthlyRule] = useState<'specific_day' | 'window' | 'first_business_day' | 'fifth_business_day' | 'last_business_day'>('specific_day');
   const [blockDayOfWeek, setBlockDayOfWeek] = useState<number>(5);
   const [blockDayOfMonth, setBlockDayOfMonth] = useState<number>(20);
+  const [blockDayOfMonthEnd, setBlockDayOfMonthEnd] = useState<number>(30);
   const [blockVersion, setBlockVersion] = useState('v1.0');
   const [blockHomologated, setBlockHomologated] = useState('Diretoria Executiva');
   const [blockImagesList, setBlockImagesList] = useState<{ id: string; url: string; caption?: string }[]>([]);
@@ -162,8 +164,20 @@ export const RoleProfileTab: React.FC<RoleProfileTabProps> = ({
       setBlockDeliverable(block.deliverable);
       setBlockSopMarkdown(block.sopMarkdown);
       setBlockFrequency(block.frequency || 'daily');
+      const detectedRule =
+        block.dayOfMonth === 111
+          ? 'first_business_day'
+          : block.dayOfMonth === 555
+          ? 'fifth_business_day'
+          : block.dayOfMonth === 999
+          ? 'last_business_day'
+          : block.dayOfMonthEnd && block.dayOfMonth && block.dayOfMonthEnd > block.dayOfMonth
+          ? 'window'
+          : 'specific_day';
+      setBlockMonthlyRule(detectedRule);
       setBlockDayOfWeek(block.dayOfWeek ?? 5);
-      setBlockDayOfMonth(block.dayOfMonth ?? 20);
+      setBlockDayOfMonth(block.dayOfMonth && block.dayOfMonth <= 31 ? block.dayOfMonth : 20);
+      setBlockDayOfMonthEnd(block.dayOfMonthEnd ?? 30);
       setBlockVersion(block.version || 'v1.0');
       setBlockHomologated(block.homologatedBy || 'Diretoria Executiva');
       setBlockImagesList(block.images || []);
@@ -177,8 +191,10 @@ export const RoleProfileTab: React.FC<RoleProfileTabProps> = ({
       setBlockDeliverable('');
       setBlockSopMarkdown('### Procedimento Operacional Padrão (POP)\n\n**Objetivo:** ...\n\n1. Passo um\n2. Passo dois');
       setBlockFrequency('daily');
+      setBlockMonthlyRule('specific_day');
       setBlockDayOfWeek(5);
       setBlockDayOfMonth(20);
+      setBlockDayOfMonthEnd(30);
       setBlockVersion('v1.0');
       setBlockHomologated('Diretoria Executiva');
       setBlockImagesList([]);
@@ -192,6 +208,22 @@ export const RoleProfileTab: React.FC<RoleProfileTabProps> = ({
     e.preventDefault();
     if (!blockTitle || !blockDeliverable || !blockTimeWindow || !activeRole) return;
 
+    let computedDayOfMonth: number | null = null;
+    let computedDayOfMonthEnd: number | null = null;
+    if (blockFrequency === 'monthly') {
+      if (blockMonthlyRule === 'first_business_day') computedDayOfMonth = 111;
+      else if (blockMonthlyRule === 'fifth_business_day') computedDayOfMonth = 555;
+      else if (blockMonthlyRule === 'last_business_day') computedDayOfMonth = 999;
+      else if (blockMonthlyRule === 'window') {
+        const start = Math.max(1, Math.min(31, Number(blockDayOfMonth) || 1));
+        const end = Math.max(start + 1, Math.min(31, Number(blockDayOfMonthEnd) || 30));
+        computedDayOfMonth = start;
+        computedDayOfMonthEnd = end;
+      } else {
+        computedDayOfMonth = Math.max(1, Math.min(31, Number(blockDayOfMonth) || 1));
+      }
+    }
+
     const blockPayload = {
       code: blockCode,
       timeWindow: blockTimeWindow,
@@ -199,8 +231,9 @@ export const RoleProfileTab: React.FC<RoleProfileTabProps> = ({
       deliverable: blockDeliverable,
       sopMarkdown: blockSopMarkdown,
       frequency: blockFrequency,
-      dayOfWeek: blockFrequency === 'weekly' ? Number(blockDayOfWeek) : undefined,
-      dayOfMonth: blockFrequency === 'monthly' ? Number(blockDayOfMonth) : undefined,
+      dayOfWeek: blockFrequency === 'weekly' ? Number(blockDayOfWeek) : null,
+      dayOfMonth: computedDayOfMonth,
+      dayOfMonthEnd: computedDayOfMonthEnd,
       version: blockVersion,
       homologatedBy: blockHomologated,
       images: blockImagesList,
@@ -1336,16 +1369,67 @@ ${(profile.nonNegotiableSlas || []).map(sla => `[SLA] ${sla}`).join('\n')}
                 )}
 
                 {blockFrequency === 'monthly' && (
-                  <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                    <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Dia do mês de execução (1 a 31):</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={blockDayOfMonth}
-                      onChange={(e) => setBlockDayOfMonth(Number(e.target.value))}
-                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-900 dark:text-white"
-                    />
+                  <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                    <div>
+                      <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Regra no mês:</label>
+                      <select
+                        value={blockMonthlyRule}
+                        onChange={(e) => setBlockMonthlyRule(e.target.value as any)}
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 font-medium text-slate-900 dark:text-white"
+                      >
+                        <option value="specific_day">Dia específico do mês</option>
+                        <option value="window">Janela de dias no mês (ex: dia 20 a 30)</option>
+                        <option value="first_business_day">1º Dia Útil do mês</option>
+                        <option value="fifth_business_day">5º Dia Útil do mês</option>
+                        <option value="last_business_day">Último Dia Útil do mês</option>
+                      </select>
+                    </div>
+
+                    {blockMonthlyRule === 'specific_day' && (
+                      <div>
+                        <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Dia do mês (1 a 31):</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={blockDayOfMonth}
+                          onChange={(e) => setBlockDayOfMonth(Number(e.target.value))}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+
+                    {blockMonthlyRule === 'window' && (
+                      <div className="space-y-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Do dia:</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={30}
+                              value={blockDayOfMonth}
+                              onChange={(e) => setBlockDayOfMonth(Number(e.target.value))}
+                              className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Até o dia:</label>
+                            <input
+                              type="number"
+                              min={2}
+                              max={31}
+                              value={blockDayOfMonthEnd}
+                              onChange={(e) => setBlockDayOfMonthEnd(Number(e.target.value))}
+                              className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Monitorada em todos os dias úteis dentro desta janela.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

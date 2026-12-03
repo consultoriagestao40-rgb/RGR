@@ -45,10 +45,11 @@ model RoutineBlock {
   title         String
   deliverable   String
   sopMarkdown   String    @db.Text @map("sop_markdown")
-  frequency     Frequency @default(daily)
-  dayOfWeek     Int?      @map("day_of_week")
-  dayOfMonth    Int?      @map("day_of_month")
-  orderIndex    Int       @default(0) @map("order_index")
+  frequency      Frequency @default(daily)
+  dayOfWeek      Int?      @map("day_of_week")
+  dayOfMonth     Int?      @map("day_of_month")
+  dayOfMonthEnd  Int?      @map("day_of_month_end")
+  orderIndex     Int       @default(0) @map("order_index")
   createdAt     DateTime  @default(now()) @map("created_at")
 
   role         OperationalRole    @relation(fields: [roleId], references: [id], onDelete: Cascade)

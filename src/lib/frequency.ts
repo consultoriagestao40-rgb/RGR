@@ -274,7 +274,22 @@ export function isBlockScheduledForDate(block: RoutineBlock, dateStr: string): b
       if (block.dayOfMonth === 555) {
         return isFifthBusinessDayOfMonth(date);
       }
-      return date.getDate() === block.dayOfMonth;
+      // 111 = 1º dia útil do mês
+      if (block.dayOfMonth === 111) {
+        return isFirstBusinessDayOfMonth(date);
+      }
+
+      const daysInMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+
+      // Janela mensal de monitoramento (ex: dia 20 ao dia 30, nos dias úteis)
+      if (block.dayOfMonthEnd && block.dayOfMonthEnd > block.dayOfMonth) {
+        const startDay = Math.min(block.dayOfMonth, daysInMonth);
+        const endDay = Math.min(block.dayOfMonthEnd, daysInMonth);
+        return !isWeekendDay && date.getDate() >= startDay && date.getDate() <= endDay;
+      }
+
+      const targetDay = Math.min(block.dayOfMonth, daysInMonth);
+      return date.getDate() === targetDay;
     }
     return date.getDate() === 1;
   }
@@ -315,6 +330,10 @@ export function formatBlockFrequency(block: RoutineBlock): { label: string; badg
       dayStr = 'Mensal (Último dia útil)';
     } else if (block.dayOfMonth === 555) {
       dayStr = 'Mensal (5º dia útil)';
+    } else if (block.dayOfMonth === 111) {
+      dayStr = 'Mensal (1º dia útil)';
+    } else if (block.dayOfMonth && block.dayOfMonthEnd && block.dayOfMonthEnd > block.dayOfMonth) {
+      dayStr = `Mensal (Dias ${String(block.dayOfMonth).padStart(2, '0')} a ${String(block.dayOfMonthEnd).padStart(2, '0')})`;
     } else if (block.dayOfMonth) {
       dayStr = `Mensal (Dia ${String(block.dayOfMonth).padStart(2, '0')})`;
     }

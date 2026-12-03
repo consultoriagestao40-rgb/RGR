@@ -77,8 +77,10 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
     deliverable: '',
     sopMarkdown: '',
     frequency: 'daily' as 'daily' | 'weekly' | 'monthly',
+    monthlyRule: 'specific_day' as 'specific_day' | 'window' | 'first_business_day' | 'fifth_business_day' | 'last_business_day',
     dayOfWeek: 1,
     dayOfMonth: 1,
+    dayOfMonthEnd: 30,
     version: 'v1.0',
     homologatedBy: 'Diretoria Executiva',
     videoUrl: '',
@@ -212,8 +214,10 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       deliverable: '',
       sopMarkdown: `### 1. Objetivo & Aplicação do Procedimento\nDescreva detalhadamente o passo a passo desta rotina operacional...\n\n---\n\n### 2. Passo a Passo Operacional Padronizado\nUtilize os botões acima para inserir etapas com foto na esquerda ou direita, ou insira vídeos explicativos.\n\n---\n\n### 3. Critério de Aceite & Entregável\n- Descrição clara da evidência ou documento que comprova a execução.`,
       frequency: 'daily',
+      monthlyRule: 'specific_day',
       dayOfWeek: 1,
       dayOfMonth: 1,
+      dayOfMonthEnd: 30,
       version: 'v1.0',
       homologatedBy: 'Diretoria Executiva',
       videoUrl: '',
@@ -227,6 +231,17 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
   // Abre Modal para Editar POP Existente
   const handleOpenEditPopModal = (block: RoutineBlock) => {
     setEditingPopBlock(block);
+    const detectedMonthlyRule =
+      block.dayOfMonth === 111
+        ? 'first_business_day'
+        : block.dayOfMonth === 555
+        ? 'fifth_business_day'
+        : block.dayOfMonth === 999
+        ? 'last_business_day'
+        : block.dayOfMonthEnd && block.dayOfMonth && block.dayOfMonthEnd > block.dayOfMonth
+        ? 'window'
+        : 'specific_day';
+
     setPopFormData({
       code: block.code || '',
       title: block.title,
@@ -234,8 +249,11 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       deliverable: block.deliverable,
       sopMarkdown: block.sopMarkdown,
       frequency: block.frequency,
+      monthlyRule: detectedMonthlyRule,
       dayOfWeek: block.dayOfWeek || 1,
-      dayOfMonth: block.dayOfMonth || 1,
+      dayOfMonth:
+        block.dayOfMonth && block.dayOfMonth <= 31 ? block.dayOfMonth : 20,
+      dayOfMonthEnd: block.dayOfMonthEnd || 30,
       version: block.version || 'v1.0',
       homologatedBy: block.homologatedBy || 'Diretoria Executiva',
       videoUrl: block.videoUrl || '',
@@ -251,6 +269,26 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
     e.preventDefault();
     if (!role || !popFormData.title.trim() || !popFormData.deliverable.trim()) return;
 
+    let computedDayOfMonth: number | null = null;
+    let computedDayOfMonthEnd: number | null = null;
+
+    if (popFormData.frequency === 'monthly') {
+      if (popFormData.monthlyRule === 'first_business_day') {
+        computedDayOfMonth = 111;
+      } else if (popFormData.monthlyRule === 'fifth_business_day') {
+        computedDayOfMonth = 555;
+      } else if (popFormData.monthlyRule === 'last_business_day') {
+        computedDayOfMonth = 999;
+      } else if (popFormData.monthlyRule === 'window') {
+        const start = Math.max(1, Math.min(31, Number(popFormData.dayOfMonth) || 1));
+        const end = Math.max(start + 1, Math.min(31, Number(popFormData.dayOfMonthEnd) || 30));
+        computedDayOfMonth = start;
+        computedDayOfMonthEnd = end;
+      } else {
+        computedDayOfMonth = Math.max(1, Math.min(31, Number(popFormData.dayOfMonth) || 1));
+      }
+    }
+
     const payload = {
       roleId: role.id,
       code: popFormData.code.trim() || undefined,
@@ -260,7 +298,8 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       sopMarkdown: popFormData.sopMarkdown,
       frequency: popFormData.frequency,
       dayOfWeek: popFormData.frequency === 'weekly' ? Number(popFormData.dayOfWeek) : null,
-      dayOfMonth: popFormData.frequency === 'monthly' ? Number(popFormData.dayOfMonth) : null,
+      dayOfMonth: computedDayOfMonth,
+      dayOfMonthEnd: computedDayOfMonthEnd,
       version: popFormData.version.trim() || 'v1.0',
       homologatedBy: popFormData.homologatedBy.trim() || 'Diretoria Executiva',
       videoUrl: popFormData.videoUrl.trim() || null,
@@ -1037,16 +1076,84 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
                   )}
 
                   {popFormData.frequency === 'monthly' && (
-                    <div className="pt-1">
-                      <label className="text-slate-500 block mb-1">Dia do Mês (1 a 31):</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={31}
-                        value={popFormData.dayOfMonth}
-                        onChange={(e) => setPopFormData({ ...popFormData, dayOfMonth: Number(e.target.value) })}
-                        className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-mono"
-                      />
+                    <div className="pt-1 space-y-2">
+                      <div>
+                        <label className="text-slate-500 block mb-1">Regra no Mês:</label>
+                        <select
+                          value={popFormData.monthlyRule}
+                          onChange={(e) =>
+                            setPopFormData({
+                              ...popFormData,
+                              monthlyRule: e.target.value as any
+                            })
+                          }
+                          className="w-full px-2 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-medium"
+                        >
+                          <option value="specific_day">Dia específico do mês</option>
+                          <option value="window">Janela de dias no mês (ex: dia 20 a 30)</option>
+                          <option value="first_business_day">1º Dia Útil do mês</option>
+                          <option value="fifth_business_day">5º Dia Útil do mês</option>
+                          <option value="last_business_day">Último Dia Útil do mês</option>
+                        </select>
+                      </div>
+
+                      {popFormData.monthlyRule === 'specific_day' && (
+                        <div>
+                          <label className="text-slate-500 block mb-1">Dia do Mês (1 a 31):</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={popFormData.dayOfMonth}
+                            onChange={(e) =>
+                              setPopFormData({ ...popFormData, dayOfMonth: Number(e.target.value) })
+                            }
+                            className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-mono"
+                          />
+                        </div>
+                      )}
+
+                      {popFormData.monthlyRule === 'window' && (
+                        <div className="space-y-1">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-slate-500 block mb-1">Do dia:</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                value={popFormData.dayOfMonth}
+                                onChange={(e) =>
+                                  setPopFormData({
+                                    ...popFormData,
+                                    dayOfMonth: Number(e.target.value)
+                                  })
+                                }
+                                className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-slate-500 block mb-1">Até o dia:</label>
+                              <input
+                                type="number"
+                                min={2}
+                                max={31}
+                                value={popFormData.dayOfMonthEnd}
+                                onChange={(e) =>
+                                  setPopFormData({
+                                    ...popFormData,
+                                    dayOfMonthEnd: Number(e.target.value)
+                                  })
+                                }
+                                className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-mono"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            Aparece e é monitorada nos dias úteis dentro desta janela.
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

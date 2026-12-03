@@ -40,6 +40,7 @@ export async function POST(req: Request) {
       frequency: body.frequency || 'daily',
       dayOfWeek: body.dayOfWeek ?? null,
       dayOfMonth: body.dayOfMonth ?? null,
+      dayOfMonthEnd: body.dayOfMonthEnd ?? null,
       orderIndex: body.orderIndex || 0,
       videoUrl: body.videoUrl || undefined,
       videoTitle: body.videoTitle || undefined,

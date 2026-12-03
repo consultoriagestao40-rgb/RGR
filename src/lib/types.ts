@@ -61,6 +61,7 @@ export interface RoutineBlock {
   frequency: Frequency;
   dayOfWeek?: number | null;
   dayOfMonth?: number | null;
+  dayOfMonthEnd?: number | null;
   orderIndex: number;
   code?: string; // Ex: POP-FIN-001
   version?: string; // Ex: v1.4

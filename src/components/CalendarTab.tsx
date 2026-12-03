@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -526,6 +527,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         const rawWindow = blk.timeWindow || '08:00 - 08:30';
         const startPart = rawWindow.split('-')[0]?.trim() || '08:00';
         const formattedWindow = rawWindow.replace(/\s*-\s*/, ' – ');
+        const freqInfo = formatBlockFrequency(blk);
+        const freqPrefix = blk.frequency !== 'daily' ? `${freqInfo.label} • ` : '';
 
         items.push({
           kind: 'block',
@@ -533,7 +536,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           sortTime: startPart,
           timeLabel: formattedWindow,
           title: blk.title,
-          subtitle: blk.deliverable || 'Rotina operacional padronizada',
+          subtitle: `${freqPrefix}${blk.deliverable || 'Rotina operacional padronizada'}`,
           code: blk.code || 'POP',
           roleId: blk.roleId,
           roleTitle: role?.title || 'Cadeira',
@@ -1449,8 +1452,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <span className="text-[10px] font-mono uppercase font-semibold text-slate-400 block">
                   Resumo do Procedimento (POP)
                 </span>
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                  {selectedBlockForModal.sopMarkdown}
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-3.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed sop-content prose prose-xs dark:prose-invert max-w-none">
+                  {selectedBlockForModal.sopMarkdown.includes('<') ? (
+                    <div dangerouslySetInnerHTML={{ __html: selectedBlockForModal.sopMarkdown }} />
+                  ) : (
+                    <ReactMarkdown>{selectedBlockForModal.sopMarkdown}</ReactMarkdown>
+                  )}
                 </div>
               </div>
             )}

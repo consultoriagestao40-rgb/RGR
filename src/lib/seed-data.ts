@@ -219,9 +219,10 @@ export const INITIAL_BLOCKS: RoutineBlock[] = [
     "title": "Processamento e Fechamento da Folha de Pagamento Analítica (Pós Dia 25)",
     "deliverable": "Folha de pagamento calculada por centro de custo, holerites emitidos e guias de FGTS Digital e DCTFWeb (INSS) geradas e enviadas ao Financeiro",
     "frequency": "monthly",
-    "dayOfMonth": 28,
+    "dayOfMonth": 20,
+    "dayOfMonthEnd": 30,
     "orderIndex": 5,
-    "sopMarkdown": "### Procedimento Operacional Padrão • POP-DP-005\n**Cadeira:** Departamento Pessoal & Folha (DP) | **Versão:** 3.0 | **Periodicidade:** Mensal (Dias 26 a 30)\n\n---\n\n#### 1. Cálculo da Folha Pós-Fechamento de Ponto\n*Esta rotina ocorre após o dia 25, quando o ponto já foi totalmente auditado.*\n\n1. Importar o arquivo de variáveis do ponto para o sistema de folha de pagamento.\n2. Processar a folha de pagamento discriminada por contrato/empresa.\n3. Emitir o espelho analítico da folha e conferir totais de salários, adicionais e descontos de benefícios.\n4. Transmitir o eSocial e gerar as guias de **FGTS Digital** e **DCTFWeb / INSS** para envio ao Financeiro."
+    "sopMarkdown": "### Procedimento Operacional Padrão • POP-DP-005\n**Cadeira:** Departamento Pessoal & Folha (DP) | **Versão:** 3.1 | **Periodicidade:** Mensal (Dias 20 a 30)\n\n---\n\n#### 1. Cálculo da Folha Pós-Fechamento de Ponto\n*Esta rotina é monitorada do dia 20 ao dia 30 de cada mês.*\n\n1. Análise dos pontos pós fechamento dia 20;\n2. Validação dos eventos com a operação até dia 24 de cada mês;\n3. Envio da planilha para a contabilidade até todo dia 25 de cada mês, e lançamento no Onvio;\n4. Validação dos holerites e devolutiva para a contabilidade até todo dia 28 de cada mês;\n5. Folha lançada no Domínio até todo dia 30 de cada mês."
   },
   {
     "id": "block-rh-06",
