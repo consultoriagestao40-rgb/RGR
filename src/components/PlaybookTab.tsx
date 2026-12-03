@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { OperationalRole, RoutineBlock, PopTrainingRecord, SystemUser } from '@/lib/types';
 import { formatBlockFrequency } from '@/lib/frequency';
+import { checkBlockScheduleConflicts } from '@/lib/schedule-conflicts';
 import { RichTextEditor } from './RichTextEditor';
 import { useEscKey } from '@/lib/use-esc-key';
 
@@ -70,6 +71,8 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
   // Modal de Criação / Edição de POP Completo (com RichTextEditor, Vídeo e Imagens)
   const [isPopModalOpen, setIsPopModalOpen] = useState(false);
   const [editingPopBlock, setEditingPopBlock] = useState<RoutineBlock | null>(null);
+  const [allowOverrideOnOccurrence, setAllowOverrideOnOccurrence] = useState(false);
+  const [popConflictError, setPopConflictError] = useState<string | null>(null);
   const [popFormData, setPopFormData] = useState({
     code: '',
     title: '',
@@ -225,12 +228,16 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       recyclingPeriodDays: 180
     });
     setMediaImagesList([]);
+    setAllowOverrideOnOccurrence(false);
+    setPopConflictError(null);
     setIsPopModalOpen(true);
   };
 
   // Abre Modal para Editar POP Existente
   const handleOpenEditPopModal = (block: RoutineBlock) => {
     setEditingPopBlock(block);
+    setAllowOverrideOnOccurrence(Boolean(block.overrideBlockIds && block.overrideBlockIds.length > 0));
+    setPopConflictError(null);
     const detectedMonthlyRule =
       block.dayOfMonth === 111
         ? 'first_business_day'
@@ -289,6 +296,36 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       }
     }
 
+    const conflictCheck = checkBlockScheduleConflicts(
+      {
+        id: editingPopBlock?.id,
+        roleId: role.id,
+        timeWindow: popFormData.timeWindow.trim(),
+        frequency: popFormData.frequency,
+        dayOfWeek: popFormData.frequency === 'weekly' ? Number(popFormData.dayOfWeek) : null,
+        dayOfMonth: computedDayOfMonth,
+        dayOfMonthEnd: computedDayOfMonthEnd
+      },
+      blocks,
+      []
+    );
+
+    if (conflictCheck.invalidFormat) {
+      setPopConflictError('Use o formato de horário HH:MM - HH:MM (ex: 08:30 - 09:30).');
+      return;
+    }
+
+    if (conflictCheck.hasConflict) {
+      if (!conflictCheck.canOverrideOnDay || !allowOverrideOnOccurrence) {
+        setPopConflictError(
+          conflictCheck.canOverrideOnDay
+            ? 'Este horário já está ocupado. Escolha um horário livre ou marque a opção para substituir a rotina diária nos dias desta atividade.'
+            : 'Não é permitido sobrepor atividades na mesma cadeira. Escolha um dos horários livres sugeridos.'
+        );
+        return;
+      }
+    }
+
     const payload = {
       roleId: role.id,
       code: popFormData.code.trim() || undefined,
@@ -300,6 +337,10 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
       dayOfWeek: popFormData.frequency === 'weekly' ? Number(popFormData.dayOfWeek) : null,
       dayOfMonth: computedDayOfMonth,
       dayOfMonthEnd: computedDayOfMonthEnd,
+      overrideBlockIds:
+        conflictCheck.hasConflict && conflictCheck.canOverrideOnDay && allowOverrideOnOccurrence
+          ? conflictCheck.conflictingBlocks.map((b) => b.id)
+          : [],
       version: popFormData.version.trim() || 'v1.0',
       homologatedBy: popFormData.homologatedBy.trim() || 'Diretoria Executiva',
       videoUrl: popFormData.videoUrl.trim() || null,
@@ -1000,6 +1041,92 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Linha 2: Título do POP + Alerta de Sobreposição */}
+              {(() => {
+                if (!role) return null;
+                let previewDayOfMonth: number | null = null;
+                let previewDayOfMonthEnd: number | null = null;
+                if (popFormData.frequency === 'monthly') {
+                  if (popFormData.monthlyRule === 'first_business_day') previewDayOfMonth = 111;
+                  else if (popFormData.monthlyRule === 'fifth_business_day') previewDayOfMonth = 555;
+                  else if (popFormData.monthlyRule === 'last_business_day') previewDayOfMonth = 999;
+                  else if (popFormData.monthlyRule === 'window') {
+                    previewDayOfMonth = Number(popFormData.dayOfMonth) || 1;
+                    previewDayOfMonthEnd = Number(popFormData.dayOfMonthEnd) || 30;
+                  } else {
+                    previewDayOfMonth = Number(popFormData.dayOfMonth) || 1;
+                  }
+                }
+                const liveCheck = checkBlockScheduleConflicts(
+                  {
+                    id: editingPopBlock?.id,
+                    roleId: role.id,
+                    timeWindow: popFormData.timeWindow,
+                    frequency: popFormData.frequency,
+                    dayOfWeek: popFormData.frequency === 'weekly' ? Number(popFormData.dayOfWeek) : null,
+                    dayOfMonth: previewDayOfMonth,
+                    dayOfMonthEnd: previewDayOfMonthEnd
+                  },
+                  blocks,
+                  []
+                );
+                if (!liveCheck.hasConflict && !popConflictError) return null;
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2 text-xs">
+                    {liveCheck.hasConflict && (
+                      <div className="space-y-1 text-amber-900 dark:text-amber-200">
+                        <p className="font-semibold">
+                          Conflito de horário detectado nesta cadeira:
+                        </p>
+                        {liveCheck.conflictingBlocks.map((cb) => (
+                          <p key={cb.id} className="text-[11px]">
+                            • <span className="font-mono font-semibold">{cb.timeWindow}</span> — {cb.title}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {liveCheck.suggestedWindows.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] text-slate-500">Horários livres:</span>
+                        {liveCheck.suggestedWindows.map((slot) => (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => {
+                              setPopFormData({ ...popFormData, timeWindow: slot });
+                              setPopConflictError(null);
+                            }}
+                            className="text-[11px] font-mono px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-800 dark:text-slate-200 hover:bg-amber-100 cursor-pointer"
+                          >
+                            {slot}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {liveCheck.hasConflict && liveCheck.canOverrideOnDay && (
+                      <label className="flex items-center gap-2 pt-1.5 border-t border-amber-200/70 dark:border-amber-800/60 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowOverrideOnOccurrence}
+                          onChange={(e) => {
+                            setAllowOverrideOnOccurrence(e.target.checked);
+                            if (e.target.checked) setPopConflictError(null);
+                          }}
+                        />
+                        <span className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                          Cancelar/substituir a atividade acima apenas no(s) dia(s) em que esta ocorrer
+                        </span>
+                      </label>
+                    )}
+                    {popConflictError && (
+                      <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                        {popConflictError}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Linha 2: Título do POP */}
               <div>

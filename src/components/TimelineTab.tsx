@@ -21,7 +21,8 @@ import {
   Coffee,
   CalendarCheck2,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Ban
 } from 'lucide-react';
 import { RoutineBlockWithExecution, DailyRitual, OperationalRole } from '@/lib/types';
 import { evaluateDelay, calculateRolePerformance } from '@/lib/timeline-utils';
@@ -33,8 +34,10 @@ import {
   parseLocalDate, 
   getNextBusinessDay,
   isBlockScheduledForDate,
+  filterOverriddenBlocksForDate,
   formatBlockFrequency 
 } from '@/lib/frequency';
+import { DayOverrideModal } from './DayOverrideModal';
 import { getRoleCalendarDossier } from '@/lib/role-calendars';
 
 interface TimelineTabProps {
@@ -49,6 +52,7 @@ interface TimelineTabProps {
   onGoToDispatchRoom?: () => void;
   onSelectDate?: (date: string) => void;
   currentUser?: any;
+  onRefreshData?: () => void;
 }
 
 export const TimelineTab: React.FC<TimelineTabProps> = ({
@@ -62,8 +66,11 @@ export const TimelineTab: React.FC<TimelineTabProps> = ({
   onOpenAddAgendaModal,
   onGoToDispatchRoom,
   onSelectDate,
-  currentUser
+  currentUser,
+  onRefreshData
 }) => {
+  const [overrideTargetBlock, setOverrideTargetBlock] = React.useState<RoutineBlockWithExecution | null>(null);
+  const [isDayOverrideOpen, setIsDayOverrideOpen] = React.useState(false);
   // Estado para carregar eventos externos do Google Calendar
   const [googleEvents, setGoogleEvents] = React.useState<any[]>([]);
   const [isLoadingGoogle, setIsLoadingGoogle] = React.useState(false);
@@ -155,7 +162,10 @@ export const TimelineTab: React.FC<TimelineTabProps> = ({
 
   // Filter scheduled blocks for selected date e mescla os eventos externos na ordem cronológica de horários
   const scheduledBlocks = React.useMemo(() => {
-    const list = [...blocks.filter(b => isBlockScheduledForDate(b, selectedDate)), ...googleEventBlocks];
+    const activeBlocks = filterOverriddenBlocksForDate(
+      blocks.filter(b => isBlockScheduledForDate(b, selectedDate))
+    );
+    const list = [...activeBlocks, ...googleEventBlocks];
     // Ordenar por horário de início
     return list.sort((a, b) => {
       const timeA = a.timeWindow?.split(' - ')[0] || '00:00';
@@ -164,7 +174,9 @@ export const TimelineTab: React.FC<TimelineTabProps> = ({
     });
   }, [blocks, selectedDate, googleEventBlocks]);
 
-  const displayBlocks = viewMode === 'today_scheduled' ? scheduledBlocks : [...blocks, ...googleEventBlocks];
+  const displayBlocks = viewMode === 'today_scheduled'
+    ? scheduledBlocks
+    : [...blocks.filter(b => !b.specificDate || b.specificDate === selectedDate), ...googleEventBlocks];
 
   // Calculate chair performance metrics based on scheduled blocks for this date
   const stats = calculateRolePerformance(scheduledBlocks, isCurrentWeekend);
@@ -759,6 +771,21 @@ export const TimelineTab: React.FC<TimelineTabProps> = ({
                       </button>
                     )}
 
+                    {!isGoogleEvent && isScheduledForDate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOverrideTargetBlock(block);
+                          setIsDayOverrideOpen(true);
+                        }}
+                        className="text-slate-500 hover:text-amber-700 dark:text-slate-400 dark:hover:text-amber-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+                        title="Cancelar esta atividade apenas hoje ou colocar outra no horário"
+                      >
+                        <Ban className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Cancelar / Substituir hoje</span>
+                      </button>
+                    )}
+
                     {isRitualBlock && onOpenAddAgendaModal && (
                       <button
                         type="button"
@@ -791,6 +818,22 @@ export const TimelineTab: React.FC<TimelineTabProps> = ({
             );
           }))}
         </div>
+      )}
+
+      {role && (
+        <DayOverrideModal
+          isOpen={isDayOverrideOpen}
+          onClose={() => setIsDayOverrideOpen(false)}
+          dateStr={selectedDate}
+          roles={[role]}
+          defaultRoleId={role.id}
+          allBlocks={blocks}
+          allRituals={rituals}
+          initialTargetBlock={overrideTargetBlock}
+          onSuccess={() => {
+            onRefreshData?.();
+          }}
+        />
       )}
 
     </div>

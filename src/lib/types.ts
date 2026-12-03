@@ -62,6 +62,9 @@ export interface RoutineBlock {
   dayOfWeek?: number | null;
   dayOfMonth?: number | null;
   dayOfMonthEnd?: number | null;
+  specificDate?: string | null; // YYYY-MM-DD quando for uma atividade pontual apenas naquele dia
+  cancelledDates?: string[]; // Datas YYYY-MM-DD em que esta rotina foi cancelada/substituída apenas no dia
+  overrideBlockIds?: string[]; // IDs de rotinas que esta atividade substitui automaticamente quando ocorre
   orderIndex: number;
   code?: string; // Ex: POP-FIN-001
   version?: string; // Ex: v1.4
@@ -150,6 +153,7 @@ export interface DailyRitual {
   includeWeekends?: boolean; // default false (quando diário, executa apenas de Seg a Sex)
   monthDay?: number; // 1 a 31 quando mensal
   monthlyType?: MonthlyScheduleType; // 'specific_day' | 'first_business_day' | 'last_business_day'
+  cancelledDates?: string[]; // Datas YYYY-MM-DD em que este rito foi cancelado apenas no dia
   
   createdAt?: string;
   role?: OperationalRole;

@@ -602,6 +602,10 @@ export default function HomePage() {
               }}
               onGoToDispatchRoom={() => setActiveTab('dispatch')}
               currentUser={currentUser}
+              onRefreshData={() => {
+                loadRoleData(selectedRoleId, selectedDate);
+                loadCompanyWideData();
+              }}
             />
           )}
 
@@ -638,6 +642,10 @@ export default function HomePage() {
               onUpdateUser={(updated) => {
                 setCurrentUser(updated);
                 setUsers(prev => prev.map(u => u.id === updated.id ? updated : u));
+              }}
+              onRefreshData={() => {
+                loadRoleData(selectedRoleId, selectedDate);
+                loadCompanyWideData();
               }}
             />
           )}

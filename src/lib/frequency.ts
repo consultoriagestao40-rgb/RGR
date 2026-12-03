@@ -138,6 +138,10 @@ export function isFifthBusinessDayOfMonth(date: Date): boolean {
  * Regra de Ouro: Avalia se um rito deve ser executado na data específica.
  */
 export function isRitualScheduledForDate(ritual: DailyRitual, dateStr: string): boolean {
+  if (Array.isArray(ritual.cancelledDates) && ritual.cancelledDates.includes(dateStr)) {
+    return false;
+  }
+
   const date = parseLocalDate(dateStr);
   const dow = date.getDay(); // 0 a 6
   const isWeekendDay = dow === 0 || dow === 6;
@@ -246,6 +250,14 @@ export function formatRitualFrequency(ritual: DailyRitual): string {
  * Avalia se um bloco de rotina operacional (POP) deve ser executado na data específica.
  */
 export function isBlockScheduledForDate(block: RoutineBlock, dateStr: string): boolean {
+  if (Array.isArray(block.cancelledDates) && block.cancelledDates.includes(dateStr)) {
+    return false;
+  }
+
+  if (block.specificDate) {
+    return block.specificDate === dateStr;
+  }
+
   const date = parseLocalDate(dateStr);
   const dow = date.getDay(); // 0 a 6
   const isWeekendDay = dow === 0 || dow === 6;
@@ -301,6 +313,15 @@ export function isBlockScheduledForDate(block: RoutineBlock, dateStr: string): b
  * Formata a periodicidade de um POP para exibição elegante no card.
  */
 export function formatBlockFrequency(block: RoutineBlock): { label: string; badgeColor: string; isMonthly: boolean; isWeekly: boolean } {
+  if (block.specificDate) {
+    return {
+      label: `Pontual (${formatDateBR(block.specificDate)})`,
+      badgeColor: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800',
+      isMonthly: false,
+      isWeekly: false
+    };
+  }
+
   const freq = block.frequency || 'daily';
 
   if (freq === 'daily') {
@@ -366,5 +387,23 @@ export function getNextBusinessDay(dateStr: string): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Remove rotinas que foram substituídas (overrideBlockIds) por outra atividade ativa na mesma data.
+ */
+export function filterOverriddenBlocksForDate<T extends RoutineBlock>(scheduledBlocks: T[]): T[] {
+  const overriddenSet = new Set<string>();
+  for (const b of scheduledBlocks) {
+    if (Array.isArray(b.overrideBlockIds)) {
+      for (const targetId of b.overrideBlockIds) {
+        if (targetId && targetId !== b.id) {
+          overriddenSet.add(targetId);
+        }
+      }
+    }
+  }
+  if (overriddenSet.size === 0) return scheduledBlocks;
+  return scheduledBlocks.filter(b => !overriddenSet.has(b.id));
 }
 

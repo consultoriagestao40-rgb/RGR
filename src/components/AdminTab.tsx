@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { OperationalRole, RoutineBlock, DailyRitual, SystemUser, RitualType, RitualFrequency, MonthlyScheduleType } from '@/lib/types';
 import { WEEK_DAYS, formatRitualFrequency, formatBlockFrequency } from '@/lib/frequency';
+import { checkBlockScheduleConflicts } from '@/lib/schedule-conflicts';
 import { RichTextEditor } from './RichTextEditor';
 import { useEscKey } from '@/lib/use-esc-key';
 
@@ -101,6 +102,8 @@ export const AdminTab: React.FC<AdminTabProps> = ({
   const [blockDayOfWeek, setBlockDayOfWeek] = useState<number>(5);
   const [blockDayOfMonth, setBlockDayOfMonth] = useState<number>(20);
   const [blockDayOfMonthEnd, setBlockDayOfMonthEnd] = useState<number>(30);
+  const [blockAllowOverride, setBlockAllowOverride] = useState<boolean>(false);
+  const [blockConflictError, setBlockConflictError] = useState<string | null>(null);
   const [blockVersion, setBlockVersion] = useState('v1.0');
   const [blockHomologated, setBlockHomologated] = useState('Diretoria Executiva');
   const [blockImagesList, setBlockImagesList] = useState<{ id: string; url: string; caption?: string }[]>([]);
@@ -254,6 +257,8 @@ export const AdminTab: React.FC<AdminTabProps> = ({
       setBlockHomologated('Diretoria Executiva');
       setBlockImagesList([]);
     }
+    setBlockAllowOverride(Boolean(block?.overrideBlockIds && block.overrideBlockIds.length > 0));
+    setBlockConflictError(null);
     setIsBlockModalOpen(true);
   };
 
@@ -277,6 +282,34 @@ export const AdminTab: React.FC<AdminTabProps> = ({
       }
     }
 
+    const conflictCheck = checkBlockScheduleConflicts(
+      {
+        id: editingBlock?.id,
+        roleId: currentRole.id,
+        timeWindow: blockTimeWindow.trim(),
+        frequency: blockFrequency,
+        dayOfWeek: blockFrequency === 'weekly' ? Number(blockDayOfWeek) : null,
+        dayOfMonth: computedDayOfMonth,
+        dayOfMonthEnd: computedDayOfMonthEnd
+      },
+      blocks,
+      rituals
+    );
+
+    if (conflictCheck.invalidFormat) {
+      setBlockConflictError('Use o formato de horário HH:MM - HH:MM (ex: 08:00 - 09:00).');
+      return;
+    }
+
+    if (conflictCheck.hasConflict && (!conflictCheck.canOverrideOnDay || !blockAllowOverride)) {
+      setBlockConflictError(
+        conflictCheck.canOverrideOnDay
+          ? 'Horário já ocupado. Escolha um horário livre ou marque a substituição apenas nos dias desta atividade.'
+          : 'Não é permitido sobrepor atividades na mesma cadeira. Escolha um horário livre.'
+      );
+      return;
+    }
+
     const blockPayload = {
       code: blockCode,
       timeWindow: blockTimeWindow,
@@ -287,6 +320,10 @@ export const AdminTab: React.FC<AdminTabProps> = ({
       dayOfWeek: blockFrequency === 'weekly' ? Number(blockDayOfWeek) : null,
       dayOfMonth: computedDayOfMonth,
       dayOfMonthEnd: computedDayOfMonthEnd,
+      overrideBlockIds:
+        conflictCheck.hasConflict && conflictCheck.canOverrideOnDay && blockAllowOverride
+          ? conflictCheck.conflictingBlocks.map((b) => b.id)
+          : [],
       version: blockVersion,
       homologatedBy: blockHomologated,
       images: blockImagesList
@@ -860,6 +897,93 @@ export const AdminTab: React.FC<AdminTabProps> = ({
                   />
                 </div>
               </div>
+
+              {currentRole && (() => {
+                let pStart: number | null = null;
+                let pEnd: number | null = null;
+                if (blockFrequency === 'monthly') {
+                  if (blockMonthlyRule === 'first_business_day') pStart = 111;
+                  else if (blockMonthlyRule === 'fifth_business_day') pStart = 555;
+                  else if (blockMonthlyRule === 'last_business_day') pStart = 999;
+                  else if (blockMonthlyRule === 'window') {
+                    pStart = Number(blockDayOfMonth) || 1;
+                    pEnd = Number(blockDayOfMonthEnd) || 30;
+                  } else {
+                    pStart = Number(blockDayOfMonth) || 1;
+                  }
+                }
+                const liveCheck = checkBlockScheduleConflicts(
+                  {
+                    id: editingBlock?.id,
+                    roleId: currentRole.id,
+                    timeWindow: blockTimeWindow,
+                    frequency: blockFrequency,
+                    dayOfWeek: blockFrequency === 'weekly' ? Number(blockDayOfWeek) : null,
+                    dayOfMonth: pStart,
+                    dayOfMonthEnd: pEnd
+                  },
+                  blocks,
+                  rituals
+                );
+                if (!liveCheck.hasConflict && !blockConflictError) return null;
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2 text-xs">
+                    {liveCheck.hasConflict && (
+                      <div className="space-y-1 text-amber-900 dark:text-amber-200">
+                        <p className="font-semibold">Conflito de horário detectado:</p>
+                        {liveCheck.conflictingBlocks.map((cb) => (
+                          <p key={cb.id} className="text-[11px]">
+                            • <span className="font-mono font-semibold">{cb.timeWindow}</span> — {cb.title}
+                          </p>
+                        ))}
+                        {liveCheck.conflictingRituals.map((cr) => (
+                          <p key={cr.id} className="text-[11px]">
+                            • <span className="font-mono font-semibold">{cr.timeSlot}</span> — {cr.title} (Rito)
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {liveCheck.suggestedWindows.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] text-slate-500">Horários livres:</span>
+                        {liveCheck.suggestedWindows.map((slot) => (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => {
+                              setBlockTimeWindow(slot);
+                              setBlockConflictError(null);
+                            }}
+                            className="text-[11px] font-mono px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-800 dark:text-slate-200 hover:bg-amber-100 cursor-pointer"
+                          >
+                            {slot}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {liveCheck.hasConflict && liveCheck.canOverrideOnDay && (
+                      <label className="flex items-center gap-2 pt-1.5 border-t border-amber-200/70 dark:border-amber-800/60 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={blockAllowOverride}
+                          onChange={(e) => {
+                            setBlockAllowOverride(e.target.checked);
+                            if (e.target.checked) setBlockConflictError(null);
+                          }}
+                        />
+                        <span className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                          Cancelar/substituir a atividade acima apenas no(s) dia(s) em que esta ocorrer
+                        </span>
+                      </label>
+                    )}
+                    {blockConflictError && (
+                      <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                        {blockConflictError}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="text-slate-600 dark:text-slate-400 block mb-1 font-medium">Título da Atividade / Macroprocesso</label>

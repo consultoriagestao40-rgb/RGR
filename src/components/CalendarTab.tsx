@@ -19,7 +19,10 @@ import {
   Search,
   Check,
   RefreshCw,
-  ListTodo
+  ListTodo,
+  Plus,
+  Ban,
+  RotateCcw
 } from 'lucide-react';
 import {
   OperationalRole,
@@ -31,6 +34,7 @@ import {
   SYSTEM_START_DATE,
   isRitualScheduledForDate,
   isBlockScheduledForDate,
+  filterOverriddenBlocksForDate,
   formatDateBR,
   parseLocalDate,
   isWeekend,
@@ -38,6 +42,8 @@ import {
   formatBlockFrequency,
   getNextBusinessDay
 } from '@/lib/frequency';
+import { parseTimeWindow, parseRitualTimeRange, rangesOverlap } from '@/lib/schedule-conflicts';
+import { DayOverrideModal } from './DayOverrideModal';
 import { useEscKey } from '@/lib/use-esc-key';
 
 interface CalendarTabProps {
@@ -51,6 +57,7 @@ interface CalendarTabProps {
   onGoToTimeline: () => void;
   currentUser?: SystemUser;
   onUpdateUser?: (updated: SystemUser) => void;
+  onRefreshData?: () => void;
 }
 
 interface ExternalGoogleActivity {
@@ -123,7 +130,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onGoToDispatch,
   onGoToTimeline,
   currentUser,
-  onUpdateUser
+  onUpdateUser,
+  onRefreshData
 }) => {
   // Visões: 1ª 'day' (Agenda - padrão), 2ª 'week' (Semanal), 3ª 'month' (Mensal)
   const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>('day');
@@ -201,6 +209,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const [selectedRitualForModal, setSelectedRitualForModal] = useState<DailyRitual | null>(null);
   const [selectedBlockForModal, setSelectedBlockForModal] = useState<RoutineBlock | null>(null);
   const [selectedGoogleForModal, setSelectedGoogleForModal] = useState<ExternalGoogleActivity | null>(null);
+
+  // Modal de cancelar atividade do dia / colocar outra no horário apenas naquele dia
+  const [isDayOverrideOpen, setIsDayOverrideOpen] = useState<boolean>(false);
+  const [overrideTargetBlock, setOverrideTargetBlock] = useState<RoutineBlock | null>(null);
+  const [overrideTargetRitual, setOverrideTargetRitual] = useState<DailyRitual | null>(null);
 
   useEscKey(Boolean(selectedRitualForModal), () => setSelectedRitualForModal(null));
   useEscKey(Boolean(selectedBlockForModal), () => setSelectedBlockForModal(null));
@@ -519,16 +532,20 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
 
     if (typeFilter === 'all' || typeFilter === 'blocks') {
-      blocks.forEach((blk) => {
+      const scheduledBlocksForDate = filterOverriddenBlocksForDate(
+        blocks.filter((blk) => isBlockScheduledForDate(blk, dateStr))
+      );
+
+      scheduledBlocksForDate.forEach((blk) => {
         if (!matchesRoleAndSearch(blk.roleId, blk.title, blk.code)) return;
-        if (!isBlockScheduledForDate(blk, dateStr)) return;
 
         const role = roleMap.get(blk.roleId);
         const rawWindow = blk.timeWindow || '08:00 - 08:30';
         const startPart = rawWindow.split('-')[0]?.trim() || '08:00';
         const formattedWindow = rawWindow.replace(/\s*-\s*/, ' – ');
         const freqInfo = formatBlockFrequency(blk);
-        const freqPrefix = blk.frequency !== 'daily' ? `${freqInfo.label} • ` : '';
+        const freqPrefix =
+          blk.specificDate || blk.frequency !== 'daily' ? `${freqInfo.label} • ` : '';
 
         items.push({
           kind: 'block',
@@ -537,7 +554,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           timeLabel: formattedWindow,
           title: blk.title,
           subtitle: `${freqPrefix}${blk.deliverable || 'Rotina operacional padronizada'}`,
-          code: blk.code || 'POP',
+          code: blk.specificDate ? 'HOJE' : blk.code || 'POP',
           roleId: blk.roleId,
           roleTitle: role?.title || 'Cadeira',
           roleCode: role?.code || 'CAD',
@@ -680,6 +697,93 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     } else {
       setSelectedGoogleForModal(entry.googleEvent);
     }
+  };
+
+  // Lista de atividades que foram canceladas especificamente nesta data (para permitir restauração rápida)
+  const cancelledTodayItems = useMemo(() => {
+    const cancelledBlocks = blocks.filter(
+      (b) =>
+        matchesRoleAndSearch(b.roleId, b.title, b.code) &&
+        Array.isArray(b.cancelledDates) &&
+        b.cancelledDates.includes(inspectedDate)
+    );
+    const cancelledRituals = rituals.filter(
+      (r) =>
+        matchesRoleAndSearch(r.roleId, r.title, r.code) &&
+        Array.isArray(r.cancelledDates) &&
+        r.cancelledDates.includes(inspectedDate)
+    );
+    return { blocks: cancelledBlocks, rituals: cancelledRituals };
+  }, [blocks, rituals, inspectedDate, roleFilter, searchQuery, isGlobalUser, allowedRoleIdsSet]);
+
+  const handleRestoreBlockOnDate = async (blk: RoutineBlock) => {
+    const targetRange = parseTimeWindow(blk.timeWindow);
+    if (targetRange) {
+      const activeSameRoleBlocks = filterOverriddenBlocksForDate(
+        blocks.filter((b) => b.roleId === blk.roleId && isBlockScheduledForDate(b, inspectedDate))
+      );
+      const overlapping = activeSameRoleBlocks.find((b) => {
+        const r = parseTimeWindow(b.timeWindow);
+        return Boolean(r && rangesOverlap(targetRange, r));
+      });
+      if (overlapping) {
+        if (
+          overlapping.specificDate === inspectedDate &&
+          confirm(
+            `O horário ${blk.timeWindow} está ocupado pela atividade pontual "${overlapping.title}". Deseja remover a atividade substituta de hoje e restaurar "${blk.title}"?`
+          )
+        ) {
+          await fetch(`/api/blocks/${overlapping.id}`, { method: 'DELETE' });
+        } else {
+          if (overlapping.specificDate !== inspectedDate) {
+            alert(
+              `Não é possível restaurar sem sobreposição: o horário conflita com "${overlapping.title}" (${overlapping.timeWindow}).`
+            );
+          }
+          return;
+        }
+      }
+    }
+
+    const nextCancelled = (blk.cancelledDates || []).filter((d) => d !== inspectedDate);
+    await fetch(`/api/blocks/${blk.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cancelledDates: nextCancelled })
+    });
+    onRefreshData?.();
+  };
+
+  const handleRestoreRitualOnDate = async (rit: DailyRitual) => {
+    const targetRange = parseRitualTimeRange(rit.timeSlot, rit.durationMinutes);
+    if (targetRange) {
+      const activeSameRoleBlocks = filterOverriddenBlocksForDate(
+        blocks.filter((b) => b.roleId === rit.roleId && isBlockScheduledForDate(b, inspectedDate))
+      );
+      const overlapping = activeSameRoleBlocks.find((b) => {
+        const r = parseTimeWindow(b.timeWindow);
+        return Boolean(r && rangesOverlap(targetRange, r));
+      });
+      if (overlapping && overlapping.specificDate === inspectedDate) {
+        if (
+          confirm(
+            `O horário deste rito está ocupado pela atividade pontual "${overlapping.title}". Deseja remover a substituta e restaurar o rito hoje?`
+          )
+        ) {
+          await fetch(`/api/blocks/${overlapping.id}`, { method: 'DELETE' });
+        } else {
+          return;
+        }
+      }
+    }
+
+    const nextCancelled = (rit.cancelledDates || []).filter((d) => d !== inspectedDate);
+    await fetch(`/api/rituals/${rit.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cancelledDates: nextCancelled })
+    });
+    onRefreshData?.();
   };
 
   const todayIso = new Date().toISOString().split('T')[0];
@@ -908,8 +1012,22 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             </div>
           </div>
 
-          {/* Integração discreta com Google Agenda */}
+          {/* Ação rápida de encaixar no dia + Google Agenda */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOverrideTargetBlock(null);
+                setOverrideTargetRitual(null);
+                setIsDayOverrideOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 px-3 py-1.5 rounded-lg transition-colors cursor-pointer font-semibold text-xs shadow-2xs"
+              title="Agendar atividade apenas neste dia (podendo substituir o horário de uma existente)"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Agendar no Dia</span>
+            </button>
+
             {currentUser?.googleConnectedEmail ? (
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5 rounded-lg">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -1079,6 +1197,53 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {/* Rodapé discreto quando há atividades canceladas apenas nesta data */}
+          {(cancelledTodayItems.blocks.length > 0 || cancelledTodayItems.rituals.length > 0) && (
+            <div className="px-4 sm:px-6 py-3 bg-slate-50/80 dark:bg-slate-900/40 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1.5">
+              <span className="text-[11px] font-mono text-slate-400 block">
+                Canceladas apenas em {formatDateBR(inspectedDate)}:
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {cancelledTodayItems.blocks.map((blk) => (
+                  <div
+                    key={blk.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
+                  >
+                    <span className="line-through text-[11px]">
+                      {blk.timeWindow} • {blk.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreBlockOnDate(blk)}
+                      className="text-[11px] font-semibold text-atlas-600 dark:text-atlas-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurar
+                    </button>
+                  </div>
+                ))}
+                {cancelledTodayItems.rituals.map((rit) => (
+                  <div
+                    key={rit.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
+                  >
+                    <span className="line-through text-[11px]">
+                      {rit.timeSlot} • {rit.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreRitualOnDate(rit)}
+                      className="text-[11px] font-semibold text-atlas-600 dark:text-atlas-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurar
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1354,27 +1519,44 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedRitualForModal(null)}
-                className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
-              >
-                Fechar
-              </button>
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  onSelectRole(selectedRitualForModal.roleId);
-                  onSelectDate(inspectedDate);
+                  const target = selectedRitualForModal;
                   setSelectedRitualForModal(null);
-                  onGoToDispatch();
+                  setOverrideTargetBlock(null);
+                  setOverrideTargetRitual(target);
+                  setIsDayOverrideOpen(true);
                 }}
-                className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="py-2 px-3 rounded-lg border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Abrir na Mesa de Despacho</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <Ban className="w-3.5 h-3.5" />
+                <span>Cancelar / Substituir no Dia</span>
               </button>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRitualForModal(null)}
+                  className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectRole(selectedRitualForModal.roleId);
+                    onSelectDate(inspectedDate);
+                    setSelectedRitualForModal(null);
+                    onGoToDispatch();
+                  }}
+                  className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>Abrir na Mesa de Despacho</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1462,27 +1644,48 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
             )}
 
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedBlockForModal(null)}
-                className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
-              >
-                Fechar
-              </button>
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  onSelectRole(selectedBlockForModal.roleId);
-                  onSelectDate(inspectedDate);
+                  const target = selectedBlockForModal;
                   setSelectedBlockForModal(null);
-                  onGoToTimeline();
+                  setOverrideTargetRitual(null);
+                  setOverrideTargetBlock(target);
+                  setIsDayOverrideOpen(true);
                 }}
-                className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="py-2 px-3 rounded-lg border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Ver na Cadência Diária</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <Ban className="w-3.5 h-3.5" />
+                <span>
+                  {selectedBlockForModal.specificDate
+                    ? 'Remover / Substituir Hoje'
+                    : 'Cancelar / Substituir no Dia'}
+                </span>
               </button>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBlockForModal(null)}
+                  className="py-2 px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectRole(selectedBlockForModal.roleId);
+                    onSelectDate(inspectedDate);
+                    setSelectedBlockForModal(null);
+                    onGoToTimeline();
+                  }}
+                  className="py-2 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>Ver na Cadência Diária</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1564,6 +1767,22 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal de Cancelar Atividade do Dia / Colocar Outra no Horário Apenas na Data */}
+      <DayOverrideModal
+        isOpen={isDayOverrideOpen}
+        onClose={() => setIsDayOverrideOpen(false)}
+        dateStr={inspectedDate}
+        roles={userAllowedRoles}
+        defaultRoleId={roleFilter !== 'all' ? roleFilter : userAllowedRoles[0]?.id || ''}
+        allBlocks={blocks}
+        allRituals={rituals}
+        initialTargetBlock={overrideTargetBlock}
+        initialTargetRitual={overrideTargetRitual}
+        onSuccess={() => {
+          onRefreshData?.();
+        }}
+      />
     </div>
   );
 };

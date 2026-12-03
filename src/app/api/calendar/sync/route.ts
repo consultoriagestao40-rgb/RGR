@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getUsers, updateUser, getAllBlocks, getAllRituals, getRoles } from '@/lib/store';
-import { isBlockScheduledForDate, isRitualScheduledForDate } from '@/lib/frequency';
+import { isBlockScheduledForDate, isRitualScheduledForDate, filterOverriddenBlocksForDate } from '@/lib/frequency';
 import { OperationalRole, RoutineBlock, DailyRitual, SystemUser } from '@/lib/types';
 
 // Função auxiliar para renovar o access_token se estiver expirado
@@ -118,10 +118,10 @@ export async function POST(request: NextRequest) {
     // REGRA DE GOVERNANÇA: Se já existir um Rito agendado no mesmo horário ou com o mesmo objetivo,
     // não duplicamos criando o bloco de rotina no Google Calendar
     const ritualTimeSlots: string[] = scheduledRituals.map(r => r.timeSlot);
-    const scheduledBlocks = allBlocks.filter((b: RoutineBlock) => {
-      if (!userRoleIds.includes(b.roleId) || !isBlockScheduledForDate(b, targetDate)) {
-        return false;
-      }
+    const activeBlocksForDate = filterOverriddenBlocksForDate(
+      allBlocks.filter((b: RoutineBlock) => userRoleIds.includes(b.roleId) && isBlockScheduledForDate(b, targetDate))
+    );
+    const scheduledBlocks = activeBlocksForDate.filter((b: RoutineBlock) => {
       const startTime = b.timeWindow ? b.timeWindow.split('-')[0].trim() : '';
       if (ritualTimeSlots.indexOf(startTime) !== -1) {
         return false;

@@ -345,6 +345,9 @@ export async function getAllBlocks(): Promise<RoutineBlock[]> {
           dayOfWeek: b.dayOfWeek ?? undefined,
           dayOfMonth: b.dayOfMonth ?? undefined,
           dayOfMonthEnd: b.dayOfMonthEnd ?? undefined,
+          specificDate: b.specificDate ?? undefined,
+          cancelledDates: Array.isArray(b.cancelledDates) ? (b.cancelledDates as string[]) : undefined,
+          overrideBlockIds: Array.isArray(b.overrideBlockIds) ? (b.overrideBlockIds as string[]) : undefined,
           orderIndex: b.orderIndex,
           createdAt: b.createdAt.toISOString()
         }));
@@ -406,6 +409,9 @@ export async function getBlocksForRole(roleId: string, dateStr?: string): Promis
             dayOfWeek: b.dayOfWeek,
             dayOfMonth: b.dayOfMonth,
             dayOfMonthEnd: b.dayOfMonthEnd,
+            specificDate: b.specificDate ?? undefined,
+            cancelledDates: Array.isArray(b.cancelledDates) ? (b.cancelledDates as string[]) : undefined,
+            overrideBlockIds: Array.isArray(b.overrideBlockIds) ? (b.overrideBlockIds as string[]) : undefined,
             orderIndex: b.orderIndex,
             createdAt: b.createdAt.toISOString(),
             execution
@@ -450,6 +456,9 @@ export async function createRoutineBlock(data: Omit<RoutineBlock, 'id' | 'create
           dayOfWeek: data.dayOfWeek !== undefined ? data.dayOfWeek : null,
           dayOfMonth: data.dayOfMonth ?? null,
           dayOfMonthEnd: data.dayOfMonthEnd ?? null,
+          specificDate: data.specificDate ?? null,
+          cancelledDates: data.cancelledDates !== undefined ? (data.cancelledDates as any) : undefined,
+          overrideBlockIds: data.overrideBlockIds !== undefined ? (data.overrideBlockIds as any) : undefined,
           orderIndex: data.orderIndex || 0
         }
       });
@@ -467,6 +476,9 @@ export async function createRoutineBlock(data: Omit<RoutineBlock, 'id' | 'create
         dayOfWeek: created.dayOfWeek ?? undefined,
         dayOfMonth: created.dayOfMonth ?? undefined,
         dayOfMonthEnd: created.dayOfMonthEnd ?? undefined,
+        specificDate: created.specificDate ?? undefined,
+        cancelledDates: Array.isArray(created.cancelledDates) ? (created.cancelledDates as string[]) : undefined,
+        overrideBlockIds: Array.isArray(created.overrideBlockIds) ? (created.overrideBlockIds as string[]) : undefined,
         orderIndex: created.orderIndex,
         createdAt: created.createdAt.toISOString()
       };
@@ -504,6 +516,9 @@ export async function updateRoutineBlock(id: string, data: Partial<RoutineBlock>
           dayOfWeek: data.dayOfWeek !== undefined ? data.dayOfWeek : undefined,
           dayOfMonth: data.dayOfMonth !== undefined ? data.dayOfMonth : undefined,
           dayOfMonthEnd: data.dayOfMonthEnd !== undefined ? data.dayOfMonthEnd : undefined,
+          specificDate: data.specificDate !== undefined ? data.specificDate : undefined,
+          cancelledDates: data.cancelledDates !== undefined ? (data.cancelledDates as any) : undefined,
+          overrideBlockIds: data.overrideBlockIds !== undefined ? (data.overrideBlockIds as any) : undefined,
           orderIndex: data.orderIndex
         }
       });
@@ -521,6 +536,9 @@ export async function updateRoutineBlock(id: string, data: Partial<RoutineBlock>
         dayOfWeek: updated.dayOfWeek ?? undefined,
         dayOfMonth: updated.dayOfMonth ?? undefined,
         dayOfMonthEnd: updated.dayOfMonthEnd ?? undefined,
+        specificDate: updated.specificDate ?? undefined,
+        cancelledDates: Array.isArray(updated.cancelledDates) ? (updated.cancelledDates as string[]) : undefined,
+        overrideBlockIds: Array.isArray(updated.overrideBlockIds) ? (updated.overrideBlockIds as string[]) : undefined,
         orderIndex: updated.orderIndex,
         createdAt: updated.createdAt.toISOString()
       };
@@ -728,6 +746,7 @@ export async function getRitualsForRole(roleId: string): Promise<DailyRitual[]> 
           includeWeekends: r.includeWeekends || false,
           monthDay: r.monthDay || undefined,
           monthlyType: (r.monthlyType as any) || undefined,
+          cancelledDates: Array.isArray(r.cancelledDates) ? (r.cancelledDates as string[]) : undefined,
           agendaItems: Array.isArray(r.agendaItems) ? (r.agendaItems as string[]) : [],
           createdAt: r.createdAt.toISOString()
         }));
@@ -761,6 +780,7 @@ export async function getAllRituals(): Promise<DailyRitual[]> {
           includeWeekends: r.includeWeekends || false,
           monthDay: r.monthDay || undefined,
           monthlyType: (r.monthlyType as any) || undefined,
+          cancelledDates: Array.isArray(r.cancelledDates) ? (r.cancelledDates as string[]) : undefined,
           agendaItems: Array.isArray(r.agendaItems) ? (r.agendaItems as string[]) : [],
           createdAt: r.createdAt.toISOString()
         }));
@@ -841,6 +861,7 @@ export async function updateDailyRitual(id: string, data: Partial<DailyRitual>):
           includeWeekends: data.includeWeekends,
           monthDay: data.monthDay,
           monthlyType: data.monthlyType,
+          cancelledDates: data.cancelledDates !== undefined ? (data.cancelledDates as any) : undefined,
           agendaItems: data.agendaItems !== undefined ? (data.agendaItems as any) : undefined
         }
       });
@@ -857,6 +878,7 @@ export async function updateDailyRitual(id: string, data: Partial<DailyRitual>):
         includeWeekends: updated.includeWeekends || false,
         monthDay: updated.monthDay || undefined,
         monthlyType: (updated.monthlyType as any) || undefined,
+        cancelledDates: Array.isArray(updated.cancelledDates) ? (updated.cancelledDates as string[]) : undefined,
         agendaItems: Array.isArray(updated.agendaItems) ? (updated.agendaItems as string[]) : [],
         createdAt: updated.createdAt.toISOString()
       };
